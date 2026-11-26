@@ -105,11 +105,14 @@ proc isOWS(c: char): bool =
   ## RFC 9110 OWS: optional whitespace = space or horizontal tab.
   result = c == ' ' or c == '\t'
 
-proc versionOf(token: string): HttpVersion =
-  ## Map an HTTP-version token to the supported set; HttpUnknown if not.
+proc versionAt(data: string; a, b: int): HttpVersion =
+  ## Map the HTTP-version token `data[a ..< b]` to the supported set;
+  ## HttpUnknown if not.
   result = HttpUnknown
-  if token == "HTTP/1.1": result = Http11
-  elif token == "HTTP/1.0": result = Http10
+  if b - a == 8 and data[a] == 'H' and data[a+1] == 'T' and data[a+2] == 'T' and
+      data[a+3] == 'P' and data[a+4] == '/' and data[a+5] == '1' and data[a+6] == '.':
+    if data[a+7] == '1': result = Http11
+    elif data[a+7] == '0': result = Http10
 
 proc isTchar(c: char): bool =
   ## RFC 9110 §5.6.2 token character: ALPHA / DIGIT / "!#$%&'*+-.^_`|~".
@@ -121,11 +124,12 @@ proc isTchar(c: char): bool =
   else:
     result = false
 
-proc isToken(s: string): bool =
-  ## RFC 9110 §5.6.2: token = 1*tchar (non-empty).
-  if s.len == 0: return false
-  for c in s:
-    if not isTchar(c): return false
+proc isTokenAt(data: string; a, b: int): bool =
+  ## Whether `data[a ..< b]` is a token. RFC 9110 §5.6.2: token = 1*tchar
+  ## (non-empty).
+  if b <= a: return false
+  for i in a ..< b:
+    if not isTchar(data[i]): return false
   result = true
 
 proc eqIgnoreCase*(a, b: string): bool =
@@ -146,14 +150,13 @@ proc parseField(data: string; a: Natural; b: int; h: var Header): bool =
   let colon = if b > a: find(data, ':', a, b - 1) else: -1
   if colon <= a:
     return false                      # no colon, or empty field name
-  let name = substr(data, a, colon - 1)
-  if not isToken(name):
+  if not isTokenAt(data, a, colon):
     return false                      # non-token field-name byte (incl. WS)
   var vs = colon + 1
   var ve = b
   while vs < ve and isOWS(data[vs]): inc vs
   while ve > vs and isOWS(data[ve-1]): dec ve
-  h = Header(name: name, value: substr(data, vs, ve - 1))
+  h = Header(name: substr(data, a, colon - 1), value: substr(data, vs, ve - 1))
   result = true
 
 proc clear*(req: var Request) =
@@ -305,17 +308,17 @@ proc parseRequestHead*(data: string; req: var Request): ParseStatus =
       elif sp2 < 0: sp2 = i
   if spCount != 2:
     return psError
-  let meth = substr(data, 0, sp1 - 1)
-  var target = substr(data, sp1 + 1, sp2 - 1)
-  let version = versionOf(substr(data, sp2 + 1, lineEnd - 1))
-  if not isToken(meth) or version == HttpUnknown:
+  let version = versionAt(data, sp2 + 1, lineEnd)
+  if not isTokenAt(data, 0, sp1) or version == HttpUnknown:
     return psError                     # method must be a token (§3.1)
+  var target = substr(data, sp1 + 1, sp2 - 1)
   if not canonicalTarget(target):
     return psError                     # see `canonicalTarget`
 
   # Field block: lines between the request line and the CRLFCRLF (§5),
   # parsed into `req.headers` in place so a reused request keeps its storage.
   req.headers.setLen(0)
+  var hostCount = 0
   var pos: Natural = lineEnd + 2
   while pos < headEnd:
     let fEnd = findCrlf(data, pos, headEnd + 1)
@@ -323,19 +326,17 @@ proc parseRequestHead*(data: string; req: var Request): ParseStatus =
     var h = default(Header)
     if not parseField(data, pos, lim, h):
       return psError
+    if eqIgnoreCase(h.name, "Host"): inc hostCount
     req.headers.add h
     if fEnd < 0: break                 # the last field
     pos = fEnd + 2
 
   # Host (RFC 9112 §3.2): an HTTP/1.1 request must carry exactly one; more
   # than one is invalid — a request-routing ambiguity / smuggling vector.
-  var hostCount = 0
-  for h in req.headers:
-    if eqIgnoreCase(h.name, "Host"): inc hostCount
   if hostCount > 1: return psError
   if version == Http11 and hostCount == 0: return psError
 
-  req.httpMethod = meth
+  req.httpMethod = substr(data, 0, sp1 - 1)
   req.target = target
   req.version = version
   req.headBytes = headEnd + 4
