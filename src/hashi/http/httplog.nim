@@ -55,6 +55,11 @@ proc levelFor(status: int): LogLevel =
   elif status >= 400: warn
   else: trace
 
+proc accessLogged*(status: int): bool =
+  ## Whether `accessLog` would emit a line for a response with `status`, so
+  ## a caller can skip timing a request nobody logs.
+  logEnabled(levelFor(status))
+
 proc fmtTiming(micros: int): string =
   ## `Nus` under a millisecond, else `N.Nms` (one decimal).
   if micros < 1000:

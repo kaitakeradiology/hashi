@@ -8,6 +8,19 @@ notes.
 
 ## [Unreleased]
 
+### Added
+
+- `accessLogged(status)` (`hashi/http/httplog`): whether `accessLog` would
+  write a line for a response with that status at the current log level.
+
+### Changed
+
+- A request runs about 10% fewer instructions in hashi's own code. The head
+  parser checks the method, the version and each field name in place rather
+  than copying them first; the `Connection` header is examined once per
+  request; and a request is timed only when its access-log line will be
+  written.
+
 ## [0.2.0] - 2026-11-26
 
 ### Added

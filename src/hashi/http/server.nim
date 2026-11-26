@@ -454,20 +454,21 @@ proc sendNow(c: Conn; resp: Response; httpMethod: string; closing: bool;
     rest = unsent(c, headLen, body, sent)
     result = 0
 
-proc respond(c: Conn; req: Request; ip: string): bool {.passive.} =
-  ## Dispatch one ordinary request and write its response, timed for the
-  ## access log. False when the peer is gone.
-  let t0 = getMonoTime()
+proc respond(c: Conn; req: Request; ip: string; closing: bool): bool {.passive.} =
+  ## Dispatch one ordinary request and write its response, timed from
+  ## `req.startNanos` for the access log. `closing` is `shouldClose(req)`.
+  ## False when the peer is gone.
   var resp = default(Response)
   if hasAsyncHandler():
     resp = dispatchAsync(req)
   else:
     resp = route(routerView()[], c.req)
   var rest = ""
-  let st = sendNow(c, resp, req.httpMethod, shouldClose(req), rest)
+  let st = sendNow(c, resp, req.httpMethod, closing, rest)
   result = if st == 0: writeAll(c.fd, rest) else: st > 0
-  if result:
-    accessLog(ip, resp.status, req.httpMethod, req.target, int((getMonoTime() - t0).inMicroseconds))
+  if result and accessLogged(resp.status):
+    accessLog(ip, resp.status, req.httpMethod, req.target,
+              int((getMonoTime().ticks - req.startNanos) div 1000))
 
 proc serveSse(c: Conn; req: Request; ip: string; need: int) {.passive.} =
   ## Hand a matching request to the SSE handler. The pre-dispatch middleware
@@ -596,13 +597,14 @@ proc handleConn(fd: cint; extraIdx: int) {.passive.} =
         of boTooBig: reject(c, 413)
         of boOk:
           c.req.startNanos = getMonoTime().ticks
+          let closing = shouldClose(c.req)
           if hasSseHandler() and sseMatches(c.req):
             serveSse(c, c.req, ip, need)
-          elif respond(c, c.req, ip):
+          elif respond(c, c.req, ip, closing):
             # Consume this request's bytes; carry any pipelined leftover.
             dropPrefix(c.acc, need)
             subInflight(need)
-            keepGoing = not shouldClose(c.req)
+            keepGoing = not closing
             # A request that found its bytes already waiting ran without
             # suspending; yield once so a busy connection cannot hold the
             # worker from the others queued on it.
