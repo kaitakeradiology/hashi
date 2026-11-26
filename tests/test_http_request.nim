@@ -360,4 +360,49 @@ block:
   var empty = ""
   check not canonicalTarget(empty), "canonicalTarget refuses an empty target"
 
+# ── head facts: what the header section says about the connection ──
+section "head facts"
+block:
+  proc facts(fields: string; st: var ParseStatus; version = "HTTP/1.1"): HeadFacts =
+    var r = default(Request)
+    result = default(HeadFacts)
+    st = parseRequestHead("POST /x " & version & CRLF & "Host: h" & CRLF & fields & CRLF, r, result)
+
+  var st = psError
+  var f = facts("", st)
+  check st == psOk and f.framing.kind == bkNone and f.persistence == cpDefault and not f.upgrade,
+    "no framing, Connection or Upgrade field: all defaults"
+  f = facts("Content-Length: 12" & CRLF, st)
+  check st == psOk and f.framing.kind == bkLength and f.framing.length == 12, "Content-Length"
+  f = facts("transfer-encoding: Chunked" & CRLF, st)
+  check st == psOk and f.framing.kind == bkChunked, "Transfer-Encoding: chunked, any case"
+  f = facts("Content-Length: 1" & CRLF & "Transfer-Encoding: chunked" & CRLF, st)
+  check st == psOk and f.framing.kind == bkError, "both framing fields is an error"
+  f = facts("Content-Length: 1" & CRLF & "Content-Length: 1" & CRLF, st)
+  check st == psOk and f.framing.kind == bkError, "a repeated Content-Length is an error"
+  f = facts("Content-Length: 1x" & CRLF, st)
+  check st == psOk and f.framing.kind == bkError, "a non-digit Content-Length is an error"
+  f = facts("Connection: close" & CRLF, st)
+  check st == psOk and f.persistence == cpClose, "Connection: close"
+  f = facts("CONNECTION: Keep-Alive" & CRLF, st)
+  check st == psOk and f.persistence == cpKeepAlive, "Connection: keep-alive, any case"
+  f = facts("Connection: Upgrade" & CRLF & "Connection: close" & CRLF, st)
+  check st == psOk and f.persistence == cpClose, "the first Connection field that decides wins"
+  f = facts("Connection: keep-alive" & CRLF & "Connection: close" & CRLF, st)
+  check st == psOk and f.persistence == cpKeepAlive, "a later Connection field does not override"
+  f = facts("User-Agent: x" & CRLF, st)
+  check st == psOk and f.persistence == cpDefault and not f.upgrade,
+    "a field as long as Connection is not Connection"
+  f = facts("upgrade: websocket" & CRLF, st)
+  check st == psOk and f.upgrade, "an Upgrade field, any case"
+
+  # A reused HeadFacts holds only the latest head's facts.
+  var r = default(Request)
+  var g = default(HeadFacts)
+  check parseRequestHead("POST / HTTP/1.1\r\nHost: h\r\nContent-Length: 3\r\n" &
+                         "Connection: close\r\nUpgrade: x\r\n\r\n", r, g) == psOk, "a first head"
+  check parseRequestHead("GET / HTTP/1.1\r\nHost: h\r\n\r\n", r, g) == psOk, "a second head"
+  check g.framing.kind == bkNone and g.persistence == cpDefault and not g.upgrade,
+    "facts from the earlier head are gone"
+
 finish()

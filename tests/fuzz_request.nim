@@ -233,4 +233,44 @@ block:
   check bad == 0, "canonicalTarget agrees with refCanonical and keeps the segment invariant over 20000 targets"
   echo "  (accepted=", $accepted, " rewritten=", $rewritten, ")"
 
+# ── arm 4: head facts agree with the per-field lookups ─────────────────
+section "head facts"
+
+block:
+  const names = ["Content-Length", "content-length", "Transfer-Encoding", "TRANSFER-ENCODING",
+                 "Connection", "connection", "Upgrade", "upgrade", "User-Agent", "X-A",
+                 "Content-Lengths", "Connectio"]
+  const values = ["5", "0", "5x", "", "chunked", "Chunked", "gzip", "close", "Close",
+                  "keep-alive", "Keep-Alive", "upgrade", "websocket", "x"]
+  var bad = 0
+  var kinds = [0, 0, 0, 0]
+  var it = 0
+  while it < iterations:
+    var data = "POST /x HTTP/1." & $rnd(2) & "\r\nHost: h\r\n"
+    let n = rnd(6)
+    var j = 0
+    while j < n:
+      data.add names[rnd(names.len)] & ": " & values[rnd(values.len)] & "\r\n"
+      j = j + 1
+    data.add "\r\n"
+    var req = default(Request)
+    var facts = default(HeadFacts)
+    if parseRequestHead(data, req, facts) != psOk:
+      bad = bad + 1
+    else:
+      let want = bodyFraming(req)
+      if facts.framing.kind != want.kind or facts.framing.length != want.length: bad = bad + 1
+      kinds[ord(want.kind)] = kinds[ord(want.kind)] + 1
+      var p = cpDefault
+      for h in req.headers:
+        if p == cpDefault and cmpIgnoreCase(h.name, "connection") == 0:
+          if cmpIgnoreCase(h.value, "close") == 0: p = cpClose
+          elif cmpIgnoreCase(h.value, "keep-alive") == 0: p = cpKeepAlive
+      if facts.persistence != p: bad = bad + 1
+      if facts.upgrade != hasHeader(req, "Upgrade"): bad = bad + 1
+    it = it + 1
+  check bad == 0, "facts match bodyFraming and the Connection and Upgrade fields over " & $iterations & " heads"
+  check kinds[0] > 0 and kinds[1] > 0 and kinds[2] > 0 and kinds[3] > 0, "every framing kind was generated"
+  echo "  (none=", $kinds[0], " length=", $kinds[1], " chunked=", $kinds[2], " error=", $kinds[3], ")"
+
 finish()

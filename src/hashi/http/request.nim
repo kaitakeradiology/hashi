@@ -76,6 +76,20 @@ type
     kind*: BodyKind
     length*: int             ## Valid when `kind == bkLength`.
 
+  Persistence* = enum
+    ## What a request's `Connection` fields ask of the connection.
+    cpDefault     ## Nothing decisive; the HTTP version's default applies.
+    cpClose       ## `close`.
+    cpKeepAlive   ## `keep-alive`.
+
+  HeadFacts* = object
+    ## What a request's header section says about the connection, gathered
+    ## by `parseRequestHead` as it reads the fields.
+    framing*: BodyInfo         ## What `bodyFraming` reports for the request.
+    persistence*: Persistence  ## From the first `Connection` field whose
+                               ## value is `close` or `keep-alive`.
+    upgrade*: bool             ## An `Upgrade` field is present.
+
   Response* = object
     ## A response message, built by a `Handler` and turned into wire bytes by
     ## `serialize`. Lives in this module beside `Request` so a handler needs
@@ -274,7 +288,57 @@ proc canonicalTarget*(target: var string): bool =
     target = move o
   result = true
 
-proc parseRequestHead*(data: string; req: var Request): ParseStatus =
+proc parseContentLength(s: string): int =
+  ## ASCII digits only — no sign, no spaces, no comma-lists. Returns -1 on
+  ## anything invalid (incl. empty), and on absurd lengths (>18 digits) to
+  ## avoid int overflow.
+  if s.len == 0 or s.len > 18:
+    return -1
+  var n = 0
+  for c in s:
+    if c < '0' or c > '9':
+      return -1
+    n = n * 10 + (c.ord - '0'.ord)
+  result = n
+
+type
+  FramingFields = object
+    ## The Content-Length and Transfer-Encoding fields seen so far.
+    clCount, clValue, teCount: int
+    teChunked, teOther: bool
+
+proc note(f: var FramingFields; h: Header) =
+  ## Count `h` if it is a framing field.
+  if h.name.len == 14:
+    if eqIgnoreCase(h.name, "Content-Length"):
+      inc f.clCount
+      f.clValue = parseContentLength(h.value)
+  elif h.name.len == 17:
+    if eqIgnoreCase(h.name, "Transfer-Encoding"):
+      inc f.teCount
+      if eqIgnoreCase(h.value, "chunked"):
+        f.teChunked = true
+      else:
+        f.teOther = true
+
+proc framing(f: FramingFields): BodyInfo =
+  ## The framing the noted fields give; see `bodyFraming`.
+  # CL and TE together, or either appearing more than once: ambiguous → reject.
+  if f.clCount > 0 and f.teCount > 0:
+    return BodyInfo(kind: bkError, length: 0)
+  if f.teCount > 0:
+    if f.teCount == 1 and f.teChunked and not f.teOther:
+      return BodyInfo(kind: bkChunked, length: 0)
+    return BodyInfo(kind: bkError, length: 0)
+  if f.clCount > 1:
+    return BodyInfo(kind: bkError, length: 0)
+  if f.clCount == 1:
+    if f.clValue < 0:
+      return BodyInfo(kind: bkError, length: 0)
+    return BodyInfo(kind: bkLength, length: f.clValue)
+  result = BodyInfo(kind: bkNone, length: 0)
+
+proc parseRequestHead*(data: string; req: var Request; facts: var HeadFacts): ParseStatus =
   ## Parse the request line and field block from the front of `data`.
   ##
   ## Returns `psOk` and fills `req` (including `headBytes`, the length of
@@ -284,8 +348,10 @@ proc parseRequestHead*(data: string; req: var Request): ParseStatus =
   ## invalid (bad method/target/version, malformed field line, etc.). On
   ## `psError`, `req.headers` may hold the fields parsed before the error.
   ## `req.target` is the target in `canonicalTarget` form; a target it
-  ## rejects is `psError`.
+  ## rejects is `psError`. `facts` is reset, and on `psOk` describes this
+  ## head's fields.
   result = psError
+  facts = default(HeadFacts)
 
   let headEnd = findCrlfCrlf(data, 0)
   if headEnd < 0:
@@ -319,6 +385,7 @@ proc parseRequestHead*(data: string; req: var Request): ParseStatus =
   # parsed into `req.headers` in place so a reused request keeps its storage.
   req.headers.setLen(0)
   var hostCount = 0
+  var fr = default(FramingFields)
   var pos: Natural = lineEnd + 2
   while pos < headEnd:
     let fEnd = findCrlf(data, pos, headEnd + 1)
@@ -326,7 +393,17 @@ proc parseRequestHead*(data: string; req: var Request): ParseStatus =
     var h = default(Header)
     if not parseField(data, pos, lim, h):
       return psError
-    if eqIgnoreCase(h.name, "Host"): inc hostCount
+    case h.name.len
+    of 4:
+      if eqIgnoreCase(h.name, "Host"): inc hostCount
+    of 7:
+      if eqIgnoreCase(h.name, "Upgrade"): facts.upgrade = true
+    of 10:
+      if facts.persistence == cpDefault and eqIgnoreCase(h.name, "Connection"):
+        if eqIgnoreCase(h.value, "close"): facts.persistence = cpClose
+        elif eqIgnoreCase(h.value, "keep-alive"): facts.persistence = cpKeepAlive
+    of 14, 17: note(fr, h)
+    else: discard
     req.headers.add h
     if fEnd < 0: break                 # the last field
     pos = fEnd + 2
@@ -340,7 +417,13 @@ proc parseRequestHead*(data: string; req: var Request): ParseStatus =
   req.target = target
   req.version = version
   req.headBytes = headEnd + 4
+  facts.framing = framing(fr)
   result = psOk
+
+proc parseRequestHead*(data: string; req: var Request): ParseStatus =
+  ## `parseRequestHead` without the facts.
+  var facts = default(HeadFacts)
+  result = parseRequestHead(data, req, facts)
 
 const CRLF = "\r\n"
 
@@ -565,19 +648,6 @@ proc serializeHead*(hb: var HeadBuf; resp: Response; httpMethod = "";
   writeHead(hb, resp, now, withDate, closing)
   result = if hb.full: -1 else: hb.len
 
-proc parseContentLength(s: string): int =
-  ## ASCII digits only — no sign, no spaces, no comma-lists. Returns -1 on
-  ## anything invalid (incl. empty), and on absurd lengths (>18 digits) to
-  ## avoid int overflow.
-  if s.len == 0 or s.len > 18:
-    return -1
-  var n = 0
-  for c in s:
-    if c < '0' or c > '9':
-      return -1
-    n = n * 10 + (c.ord - '0'.ord)
-  result = n
-
 proc bodyFraming*(req: Request): BodyInfo =
   ## Decide how the request body is framed from its headers:
   ##   - `bkLength` with `length` from a single valid Content-Length;
@@ -587,36 +657,9 @@ proc bodyFraming*(req: Request): BodyInfo =
   ##     Transfer-Encoding together, duplicate Content-Length, non-digit
   ##     Content-Length, a non-chunked or repeated Transfer-Encoding) — the
   ##     request-smuggling defenses of RFC 9112 §11.
-  var clCount = 0
-  var clValue = -1
-  var teCount = 0
-  var teChunked = false
-  var teOther = false
-  for h in req.headers:
-    if eqIgnoreCase(h.name, "Content-Length"):
-      inc clCount
-      clValue = parseContentLength(h.value)
-    elif eqIgnoreCase(h.name, "Transfer-Encoding"):
-      inc teCount
-      if eqIgnoreCase(h.value, "chunked"):
-        teChunked = true
-      else:
-        teOther = true
-
-  # CL and TE together, or either appearing more than once: ambiguous → reject.
-  if clCount > 0 and teCount > 0:
-    return BodyInfo(kind: bkError, length: 0)
-  if teCount > 0:
-    if teCount == 1 and teChunked and not teOther:
-      return BodyInfo(kind: bkChunked, length: 0)
-    return BodyInfo(kind: bkError, length: 0)
-  if clCount > 1:
-    return BodyInfo(kind: bkError, length: 0)
-  if clCount == 1:
-    if clValue < 0:
-      return BodyInfo(kind: bkError, length: 0)
-    return BodyInfo(kind: bkLength, length: clValue)
-  result = BodyInfo(kind: bkNone, length: 0)
+  var f = default(FramingFields)
+  for h in req.headers: note(f, h)
+  result = framing(f)
 
 proc hexVal(c: char): int =
   if c >= '0' and c <= '9': return c.ord - '0'.ord

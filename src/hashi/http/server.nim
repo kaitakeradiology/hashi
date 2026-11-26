@@ -182,6 +182,7 @@ type
     acc: string                 ## inbound bytes not yet consumed
     rbuf: array[4096, byte]     ## the read buffer
     req: Request                ## the request being served
+    facts: HeadFacts            ## what `req`'s header section says; set with it
     bodyPos: int                ## chunked body: bytes of `acc` already decoded
     hb: HeadBuf                 ## each response's head, written in place
     linger: bool                ## end with a lingering close (see `handleConn`)
@@ -260,12 +261,12 @@ proc headNow(c: Conn): HeadOutcome =
   ## head ends past it.
   clear(c.req)
   let cap = serverConfigView()[].maxRequestHead
-  var st = parseRequestHead(c.acc, c.req)
+  var st = parseRequestHead(c.acc, c.req, c.facts)
   while st == psIncomplete and c.acc.len < cap:
     let n = fillNow(c)
     if n == ReadLater: return hoMore
     if n <= 0: return hoClosed
-    st = parseRequestHead(c.acc, c.req)
+    st = parseRequestHead(c.acc, c.req, c.facts)
   case st
   of psOk:
     if c.req.headBytes > cap:
@@ -290,7 +291,7 @@ proc bodyNow(c: Conn; need: var int): BodyOutcome =
   ## `c.acc` holds and what has already arrived; `boMore` when it is
   ## incomplete and the socket is empty. `need` becomes how many bytes of
   ## `c.acc` the whole request occupies.
-  let bi = bodyFraming(c.req)
+  let bi = c.facts.framing
   need = c.req.headBytes
   case bi.kind
   of bkError:
@@ -338,14 +339,13 @@ proc awaitBody(c: Conn; need: var int): BodyOutcome {.passive.} =
     if waitFill(c) <= 0: return boClosed
     result = bodyNow(c, need)
 
-proc shouldClose(req: Request): bool =
+proc shouldClose(facts: HeadFacts; version: HttpVersion): bool =
   ## An explicit `Connection` header wins; otherwise HTTP/1.1 keeps alive and
   ## HTTP/1.0 closes (RFC 9112 §9.3).
-  for h in req.headers:
-    if eqIgnoreCase(h.name, "Connection"):
-      if eqIgnoreCase(h.value, "close"): return true
-      if eqIgnoreCase(h.value, "keep-alive"): return false
-  result = req.version == Http10
+  case facts.persistence
+  of cpClose: result = true
+  of cpKeepAlive: result = false
+  of cpDefault: result = version == Http10
 
 proc echoHandler(ws: WsConn) {.passive.} =
   ## The WebSocket handler used when none is registered: echoes every data
@@ -456,7 +456,7 @@ proc sendNow(c: Conn; resp: Response; httpMethod: string; closing: bool;
 
 proc respond(c: Conn; req: Request; ip: string; closing: bool): bool {.passive.} =
   ## Dispatch one ordinary request and write its response, timed from
-  ## `req.startNanos` for the access log. `closing` is `shouldClose(req)`.
+  ## `req.startNanos` for the access log. `closing` is whether the connection ends after it.
   ## False when the peer is gone.
   var resp = default(Response)
   if hasAsyncHandler():
@@ -576,7 +576,7 @@ proc handleConn(fd: cint; extraIdx: int) {.passive.} =
     of hoOk:
       let ip = if viaProxy: clientIp(c.req, c.peer) else: peerIp
       c.req.remoteAddress = ip
-      if isWebSocketUpgrade(c.req):
+      if c.facts.upgrade and isWebSocketUpgrade(c.req):
         if extraIdx >= 0:
           # Socket peer and attributed client differ behind a proxy; if they
           # match when a proxy was expected, it is missing from
@@ -597,7 +597,7 @@ proc handleConn(fd: cint; extraIdx: int) {.passive.} =
         of boTooBig: reject(c, 413)
         of boOk:
           c.req.startNanos = getMonoTime().ticks
-          let closing = shouldClose(c.req)
+          let closing = shouldClose(c.facts, c.req.version)
           if hasSseHandler() and sseMatches(c.req):
             serveSse(c, c.req, ip, need)
           elif respond(c, c.req, ip, closing):

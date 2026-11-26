@@ -12,6 +12,10 @@ notes.
 
 - `accessLogged(status)` (`hashi/http/httplog`): whether `accessLog` would
   write a line for a response with that status at the current log level.
+- `parseRequestHead(data, req, facts)` (`hashi/http/request`) also fills a
+  `HeadFacts`: the body framing, what the `Connection` fields ask
+  (`Persistence`), and whether an `Upgrade` field is present. The server
+  reads these where it looked the fields up again for each request.
 
 ### Changed
 
