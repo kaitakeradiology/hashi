@@ -102,7 +102,7 @@ for them.
 
 ## Documentation
 
-- [API reference](https://kaitakeradiology.github.io/hashi/), generated from
+- [API reference](https://kaitakeradiology.github.io/hashi/hashi.html), generated from
   the source on every push; `doc/gen` builds the same pages into `htmldocs/`
   with `nimony doc`.
 - [`doc/api.md`](doc/api.md): how the pieces fit together.

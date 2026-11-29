@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Generate the API reference into htmldocs/ with `nimony doc`.
+# Generate the project site into htmldocs/: the API reference from
+# `nimony doc`, and the front page from doc/site/index.html.
 #
-#   doc/gen            # htmldocs/hashi/**.html + htmldocs/theindex.html
+#   doc/gen            # htmldocs/index.html, hashi.html, hashi/**.html, theindex.html
 #
 # The root module is src/hashi.nim, which imports every public module, so one
 # run documents the whole library. NIMONY= overrides the compiler, as for
@@ -29,5 +30,9 @@ if [ $rc -ne 0 ]; then
   fi
 fi
 n=$(find htmldocs -name '*.html' -path '*hashi*' | wc -l)
-cp htmldocs/hashi.html htmldocs/index.html
+# The site's front page is doc/site/index.html; the reference starts at
+# hashi.html, which the front page links to.
+cp doc/site/index.html htmldocs/index.html
+mkdir -p htmldocs/assets
+cp doc/assets/krs-lockup-light.svg doc/assets/krs-lockup-dark.svg htmldocs/assets/
 echo "$n pages under htmldocs/ (open htmldocs/index.html)"

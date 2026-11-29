@@ -1,0 +1,161 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Hashi: an HTTP/1.1 and WebSocket server for Nimony</title>
+<meta name="description" content="Hashi is an HTTP/1.1 and WebSocket server for Nimony, the Nim 3 compiler. Handlers are passive procs resumed on std/ioring's worker pool.">
+<style>
+:root {
+  --bg: #ffffff; --fg: #1a1a1a; --muted: #555; --rule: #d8d8d8;
+  --link: #2e6e44; --code-bg: #f4f4f4; --card: #fafafa;
+  --kw: #0a55a4; --str: #b06000; --com: #777;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #15171a; --fg: #e6e6e6; --muted: #a0a4a8; --rule: #33373c;
+    --link: #7cc796; --code-bg: #1e2125; --card: #1b1e22;
+    --kw: #7fb4ee; --str: #e0a25c; --com: #8a8f94;
+  }
+}
+* { box-sizing: border-box; }
+body {
+  font-family: -apple-system, system-ui, sans-serif; background: var(--bg);
+  color: var(--fg); line-height: 1.5; max-width: 52rem; margin: 0 auto;
+  padding: 2.5rem 1rem 3rem;
+}
+a { color: var(--link); }
+header h1 { font-size: 2.4rem; margin: 0; letter-spacing: -0.01em; }
+header h1 span { font-weight: 400; color: var(--muted); font-size: 1.5rem; margin-left: .4rem; }
+header p.lead { font-size: 1.15rem; margin: .6rem 0 1.2rem; max-width: 42rem; }
+nav.primary { display: flex; flex-wrap: wrap; gap: .6rem; margin-bottom: 2rem; }
+nav.primary a {
+  text-decoration: none; padding: .45rem .9rem; border: 1px solid var(--rule);
+  border-radius: 6px; font-weight: 600; background: var(--card);
+}
+nav.primary a.main { background: var(--link); border-color: var(--link); color: var(--bg); }
+nav.primary a:hover { border-color: var(--link); }
+h2 { font-size: 1.2rem; margin: 2.2rem 0 .6rem; padding-bottom: .25rem; border-bottom: 1px solid var(--rule); }
+pre {
+  background: var(--code-bg); padding: .8rem 1rem; border-radius: 6px;
+  overflow-x: auto; font-size: .88rem; line-height: 1.45; margin: .8rem 0;
+}
+code, pre { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+p code, li code { background: var(--code-bg); padding: .05rem .3rem; border-radius: 3px; font-size: .9em; }
+.kw { color: var(--kw); font-weight: 600; } .str { color: var(--str); } .com { color: var(--com); font-style: italic; }
+ul { padding-left: 1.2rem; } li { margin: .3rem 0; }
+table { border-collapse: collapse; width: 100%; font-size: .95rem; }
+.scroll { overflow-x: auto; }
+th, td { text-align: left; padding: .4rem .7rem; border-bottom: 1px solid var(--rule); white-space: nowrap; }
+th { color: var(--muted); font-weight: 600; }
+footer { margin-top: 3rem; padding-top: 1rem; border-top: 1px solid var(--rule); color: var(--muted); font-size: .9rem; }
+footer img { vertical-align: middle; height: 2.2rem; }
+.lockup-dark { display: none; }
+@media (prefers-color-scheme: dark) { .lockup-light { display: none; } .lockup-dark { display: inline; } }
+</style>
+</head>
+<body>
+
+<header>
+  <h1>Hashi <span>橋, bridge</span></h1>
+  <p class="lead">An HTTP/1.1 and WebSocket server for
+  <a href="https://github.com/nim-lang/nimony">Nimony</a>, the Nim 3 compiler.
+  Handlers are <code>.passive</code> procs: sequential code that suspends at
+  I/O points and resumes on <code>std/ioring</code>'s worker pool.</p>
+  <nav class="primary">
+    <a class="main" href="https://github.com/kaitakeradiology/hashi">Source on GitHub</a>
+    <a href="hashi.html">API reference</a>
+    <a href="theindex.html">Symbol index</a>
+    <a href="https://github.com/kaitakeradiology/hashi/releases">Releases</a>
+    <a href="https://github.com/kaitakeradiology/hashi/blob/main/CHANGELOG.md">Changelog</a>
+  </nav>
+</header>
+
+<pre><span class="kw">import</span> hashi
+
+<span class="kw">proc</span> home(req: Request): Response {.nimcall, raises.} =
+  newResponse(200, <span class="str">"Hello, hashi\n"</span>)
+
+get(<span class="str">"/"</span>, home)
+serve(8080'u16)</pre>
+
+<p>A WebSocket handler is a <code>.passive</code> proc that owns the connection:</p>
+
+<pre><span class="kw">import</span> hashi
+
+<span class="kw">proc</span> onWs(ws: WsConn) {.passive.} =
+  <span class="kw">while</span> ws.open:
+    <span class="kw">let</span> m = wsRecv(ws)
+    <span class="kw">if</span> m.kind == wmClose: ws.open = <span class="kw">false</span>
+    <span class="kw">elif not</span> wsSend(ws, m.data, m.kind == wmBinary): ws.open = <span class="kw">false</span>
+
+setWsHandler(onWs)
+serve(8080'u16)</pre>
+
+<h2>What it does</h2>
+<ul>
+  <li><strong>HTTP/1.1 (RFC 9112):</strong> Content-Length and chunked bodies,
+  keep-alive and pipelining, request-smuggling checks, request-target
+  canonicalisation, size limits, an idle reaper, TCP keepalive.</li>
+  <li><strong>Routing:</strong> <code>:param</code> captures, <code>*</code> and
+  <code>**</code> wildcards, 405 versus 404, a not-found fallback, before and
+  after middleware, and per-request error handling on Nimony's
+  <code>ErrorCode</code> model.</li>
+  <li><strong>WebSocket (RFC 6455):</strong> fragmentation, UTF-8 and
+  close-code validation, an origin allowlist, an optional lane-prioritised
+  outbound queue, secondary WebSocket-only listeners.</li>
+  <li><strong>Also:</strong> Server-Sent Events, <code>multipart/form-data</code>,
+  trusted-proxy client IP attribution, a status-aware access log.</li>
+</ul>
+<p>No event loop of its own, no thread per connection, and no dependencies
+beyond the Nimony standard library. Handlers run concurrently on worker
+threads: state local to a handler is safe, state shared between handlers
+needs a lock.</p>
+
+<h2>Standards</h2>
+<div class="scroll">
+<table>
+  <tr><th>Standard</th><th>Status</th><th>Test suite</th></tr>
+  <tr><td>HTTP/1.1 (RFC 9112)</td><td>done</td><td>fuzzers</td></tr>
+  <tr><td>WebSocket (RFC 6455)</td><td>done</td><td>Autobahn</td></tr>
+  <tr><td>HTTP/3 (RFC 9114)</td><td>planned</td><td>h3spec</td></tr>
+  <tr><td>QUIC (RFC 9000)</td><td>planned</td><td>quic-interop-runner</td></tr>
+  <tr><td>WebTransport over HTTP/3</td><td>planned</td><td>web-platform-tests</td></tr>
+</table>
+</div>
+<p>The Autobahn WebSocket suite passes with no failures; the HTTP/1.1 parser
+is fuzzed and differentially tested. HTTP/2 is skipped by design. Results:
+<a href="https://github.com/kaitakeradiology/hashi/blob/main/doc/conformance.md">conformance</a>.</p>
+
+<h2>Getting started</h2>
+<p>Nimony is the only requirement. Clone and bootstrap it as a sibling
+checkout, or set <code>NIMONY=</code> to the compiler binary, then:</p>
+<pre>git clone https://github.com/kaitakeradiology/hashi
+cd hashi
+tests/run                                  <span class="com"># unit tests</span>
+../nimony/bin/nimony c -r examples/hello.nim</pre>
+<p>Linux is the tested platform, over epoll or io_uring. The from-scratch
+toolchain steps are in
+<a href="https://github.com/kaitakeradiology/hashi/blob/main/doc/building.md">building</a>.</p>
+
+<h2>Documentation</h2>
+<ul>
+  <li><a href="hashi.html">API reference</a>, generated from the source on
+  every push, and its <a href="theindex.html">symbol index</a>.</li>
+  <li><a href="https://github.com/kaitakeradiology/hashi/blob/main/doc/api.md">How the pieces fit together</a>.</li>
+  <li><a href="https://github.com/kaitakeradiology/hashi/tree/main/examples">Examples</a>:
+  routing, configured limits, WebSocket echo, the outbound queue.</li>
+  <li><a href="https://github.com/kaitakeradiology/hashi/blob/main/doc/error-handling.md">Error handling</a>:
+  what a handler can raise and what the server catches.</li>
+  <li><a href="https://github.com/kaitakeradiology/hashi/blob/main/doc/benchmarks.md">Benchmarks</a>:
+  method and full results.</li>
+  <li><a href="https://github.com/kaitakeradiology/hashi/issues">Issues</a> on GitHub.</li>
+</ul>
+
+<footer>
+  <a href="https://kaitakeradiology.co.nz"><img class="lockup-light" src="assets/krs-lockup-light.svg" alt="Kaitake Radiology Systems"><img class="lockup-dark" src="assets/krs-lockup-dark.svg" alt="Kaitake Radiology Systems"></a>
+  <p>MIT licensed. <a href="https://github.com/kaitakeradiology/hashi">github.com/kaitakeradiology/hashi</a></p>
+</footer>
+
+</body>
+</html>
