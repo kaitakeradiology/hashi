@@ -8,6 +8,8 @@ notes.
 
 ## [Unreleased]
 
+## [0.2.2] - 2026-12-01
+
 ### Added
 
 - `hashi/tls`: TLS sessions on [aws-lc](https://github.com/aws/aws-lc),
@@ -415,7 +417,8 @@ compiler, with no dependencies beyond the Nimony standard library.
 - Conformance: the Autobahn WebSocket suite passes with no failures; a
   raw-socket WebSocket harness and seven parser fuzzers gate CI.
 
-[Unreleased]: https://github.com/kaitakeradiology/hashi/compare/v0.2.1...HEAD
+[Unreleased]: https://github.com/kaitakeradiology/hashi/compare/v0.2.2...HEAD
+[0.2.2]: https://github.com/kaitakeradiology/hashi/compare/v0.2.1...v0.2.2
 [0.2.1]: https://github.com/kaitakeradiology/hashi/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/kaitakeradiology/hashi/compare/v0.1.10...v0.2.0
 [0.1.10]: https://github.com/kaitakeradiology/hashi/compare/v0.1.9...v0.1.10
