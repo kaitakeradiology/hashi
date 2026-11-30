@@ -243,13 +243,33 @@ WebSocket handler and the before-middleware are not reachable there, so a
 separate port or interface is its own trust domain, and its handler does
 any authentication itself.
 
-## Server-Sent Events
+## Streaming responses and Server-Sent Events
 
-`setSseHandler(match, handler)` pairs a predicate with a
-`proc(req: Request; fd: cint) {.passive.}`. For a matching request the
-before-middleware runs first, so the endpoint is gated like any route;
-then the handler owns the fd, writes its own `200 text/event-stream` head
-and events with `waitWrite`, and returns when the stream ends.
+`setStreamHandler(match, handler)` pairs a predicate with a
+`proc(req: Request; s: Stream) {.passive.}`. For a matching request the
+before-middleware runs first, so the endpoint is gated like any route; then
+the handler owns the connection, writes its own response head (for events,
+`200` with `Content-Type: text/event-stream`) and everything after it, and
+the connection ends when it returns. A `Stream` works the same over plain
+TCP and TLS.
+
+- `streamWrite(s, data)` waits until all of `data` is on the socket. It is
+  for the handler's own task.
+- `streamTryWrite(s, data)` never waits and may be called from any thread:
+  a publisher pushing one event to many parked streams. What the socket
+  does not take at once is buffered, up to `StreamBufferLimit` (256 kB), and
+  sent as the client reads; past that the write is refused whole, and the
+  publisher decides whether to drop the event or the client.
+- `streamWaitClosed(s)` parks the handler until the client disconnects.
+- `streamShut(s)` ends the stream from any thread and wakes a parked
+  handler. Never close the socket yourself: the driver does when the
+  handler returns, after which every write on a kept `Stream` is refused.
+
+`setSseHandler(match, handler)` is the older hook: its handler is a
+`proc(req: Request; fd: cint) {.passive.}` given the socket itself, which it
+writes with `waitWrite`. It cannot be carried over TLS, so `serve` refuses
+to start with both it and `setTls`. New code should use `setStreamHandler`;
+when both match a request, the stream handler takes it.
 
 ## Multipart
 

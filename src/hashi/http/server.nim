@@ -39,6 +39,7 @@ import hashi/log
 import hashi/bootcfg
 import hashi/loop
 import hashi/buffer
+import hashi/http/stream
 when defined(hashiTls):
   import hashi/tls
   import hashi/private/tlslink
@@ -190,8 +191,9 @@ when defined(hashiTls):
     ## file does not load or they do not match. Present only in a build with
     ## `-d:hashiTls`, which links aws-lc (see `hashi/tls`).
     ##
-    ## WebSocket connections are carried over TLS too. `serve` refuses to
-    ## start with both TLS and an SSE handler set.
+    ## WebSocket connections and `setStreamHandler` streams are carried over
+    ## TLS too. A `setSseHandler` handler is given the socket itself, which
+    ## cannot be: `serve` refuses to start with both it and TLS set.
     publish(gTlsFiles, TlsFiles(cert: certFile, key: keyFile))
 
   proc loadTls() =
@@ -204,7 +206,7 @@ when defined(hashiTls):
                           " with key " & files[].key & " — " & tlsError())
       quit(1)
     if hasSseHandler():
-      log(LogLevel.error, "hashi http: an SSE handler cannot be served over TLS")
+      log(LogLevel.error, "hashi http: a setSseHandler handler cannot be served over TLS; use setStreamHandler")
       quit(1)
     publish(gTlsCtx, ctx)
     log(info, "hashi http: TLS on, certificate " & files[].cert)
@@ -585,12 +587,28 @@ proc respond(c: Conn; req: Request; ip: string; closing: bool): bool {.passive.}
     accessLog(ip, resp.status, req.httpMethod, req.target,
               int((getMonoTime().ticks - req.startNanos) div 1000))
 
-proc serveSse(c: Conn; req: Request; ip: string; need: int) {.passive.} =
-  ## Hand a matching request to the SSE handler. The pre-dispatch middleware
-  ## still runs, so the endpoint is gated like any route; a claim is a
-  ## rejection, sent with `Connection: close`, which lingers when the client
-  ## sent more than the request's `need` bytes. Otherwise the handler owns
-  ## the fd until it returns.
+proc handOver(c: Conn; req: Request; raw: bool) {.passive.} =
+  ## Give the connection to the stream handler, or with `raw` to the SSE
+  ## handler, which gets the fd itself.
+  if raw:
+    let h = sseHandler()
+    h(req, c.fd)
+  else:
+    let s = newStream(c.fd)
+    when defined(hashiTls):
+      let l = c.link
+      if l != nil: secure(s, l)
+    let h = streamHandler()
+    h(req, s)
+    streamEnd(s)
+
+proc serveStream(c: Conn; req: Request; ip: string; need: int; raw: bool) {.passive.} =
+  ## Hand a matching request to the stream handler, or with `raw` to the
+  ## SSE handler. The pre-dispatch middleware still runs, so the endpoint is
+  ## gated like any route; a claim is a rejection, sent with
+  ## `Connection: close`, which lingers when the client sent more than the
+  ## request's `need` bytes. Otherwise the handler owns the connection until
+  ## it returns.
   let t0 = getMonoTime()
   let sc = runBefore(routerView()[], req)
   if sc.isSome:
@@ -602,8 +620,7 @@ proc serveSse(c: Conn; req: Request; ip: string; need: int) {.passive.} =
   else:
     # Logged as 200 at handoff: a stream has no single end status.
     accessLog(ip, 200, req.httpMethod, req.target, int((getMonoTime() - t0).inMicroseconds))
-    let h = sseHandler()
-    h(req, c.fd)
+    handOver(c, req, raw)
 
 const LingerReadBudget = 65536
   ## Most bytes a lingering connection discards per wake before it polls
@@ -758,8 +775,10 @@ proc handleConn(fd: cint; extraIdx: int) {.passive.} =
         of boOk:
           c.req.startNanos = getMonoTime().ticks
           let closing = shouldClose(c.facts, c.req.version)
-          if hasSseHandler() and sseMatches(c.req):
-            serveSse(c, c.req, ip, need)
+          if hasStreamHandler() and streamMatches(c.req):
+            serveStream(c, c.req, ip, need, false)
+          elif hasSseHandler() and sseMatches(c.req):
+            serveStream(c, c.req, ip, need, true)
           elif respond(c, c.req, ip, closing):
             # Consume this request's bytes; carry any pipelined leftover.
             dropPrefix(c.acc, need)

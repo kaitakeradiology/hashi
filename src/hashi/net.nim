@@ -386,6 +386,11 @@ proc shutdownWrite*(fd: cint) =
   ## still deliver what the peer sends.
   discard shutdownSocket(fd, SHUT_WR)
 
+proc shutdownBoth*(fd: cint) =
+  ## `shutdown(2)` both directions on a connected socket: the peer reads
+  ## EOF, and a read or write waiting on `fd` here ends.
+  discard shutdownSocket(fd, 2.cint)
+
 proc shutdownListener*(fd: cint) =
   ## `shutdown(2)` both directions on a listening socket. A pending accept
   ## then fails at once and the socket leaves LISTEN, which `close` alone does

@@ -22,9 +22,22 @@ notes.
   runs under the idle timeout, every response and rejection is encrypted,
   and the connection ends with a close notice. WebSocket connections are
   carried over TLS as well, on the main listener and on `addWsListener`
-  ones, including a connection written by a separate writer task. Not yet
-  over TLS: `serve` refuses to start with an SSE handler set. A build
+  ones, including a connection written by a separate writer task. A build
   without the flag is unchanged and links nothing new.
+- `hashi/http/stream`: `setStreamHandler(match, handler)` for streaming
+  responses such as Server-Sent Events. The handler gets a `Stream`, not a
+  socket, and it works the same over plain TCP and TLS: `streamWrite` waits
+  for the client, `streamTryWrite` never waits and may be called from any
+  thread, buffering up to `StreamBufferLimit` for a slow client,
+  `streamWaitClosed` parks until the client disconnects, and `streamShut`
+  ends the stream from any thread.
+- `shutdownBoth(fd)` (`hashi/net`).
+
+### Deprecated
+
+- `setSseHandler` hands its handler the socket, so it cannot be carried over
+  TLS: `serve` exits 1 with both it and `setTls` set. Use
+  `setStreamHandler`. The hook stays for plain TCP until 0.3.
 
 ## [0.2.1] - 2026-11-29
 

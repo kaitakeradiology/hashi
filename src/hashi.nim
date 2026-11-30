@@ -11,7 +11,9 @@
 ## - `hashi/http/multipart`: `multipart/form-data` parsing
 ## - `hashi/ws/session` and `hashi/ws/session_io`: the WebSocket handler API
 ## - `hashi/ws/outq` and `hashi/ws/outq_writer`: the optional outbound queue
-## - `hashi/sse/session`: Server-Sent Events
+## - `hashi/http/stream`: streaming responses, such as Server-Sent Events
+## - `hashi/sse/session`: the older Server-Sent Events hook, which hands the
+##   handler the socket
 ## - `hashi/loop`: the loop lifecycle and raw `waitRead`/`waitWrite` for handlers that own
 ##   a socket
 ##
@@ -43,6 +45,8 @@ import hashi/ws/outq_writer
 export outq_writer
 import hashi/sse/session
 export session
+import hashi/http/stream
+export stream
 import hashi/loop
 export loop
 import hashi/log

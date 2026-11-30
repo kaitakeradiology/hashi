@@ -36,8 +36,22 @@ const
 var gPort: int        # onBound's port (atomic)
 var gClientDone: bool # the client task finished (atomic)
 var gTrust: int       # the client's TlsContext, as an address (atomic)
+var gHubReady: bool   # the hub stream handler has parked (atomic)
+var gHubLeft: bool    # and returned (atomic)
+var gHub: nil Stream  # its stream; written before gHubReady is set
 template ld(v: untyped): untyped = atomicLoad(v, moAcquire)
 template st(v, x: untyped) = atomicStore(v, x, moRelease)
+
+proc setHub(s: Stream) =
+  {.cast(assumeSync).}:   # published by the gHubReady store that follows
+    gHub = s
+
+proc hub(): nil Stream =
+  {.cast(assumeSync).}:   # read only after gHubReady was seen set
+    result = gHub
+
+proc isSet(left: bool): bool =
+  result = if left: ld(gHubLeft) else: ld(gHubReady)
 
 proc onBound(port: uint16) {.nimcall, gcsafe.} =
   st(gPort, int(port))
@@ -273,6 +287,40 @@ proc onWs(ws: WsConn) {.passive.} =
   if ws.path == "/stream": queued(ws)
   else: echoing(ws)
 
+const StreamHead = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n"
+
+proc isStream(req: Request): bool {.nimcall.} =
+  startsWith(path(req), "/s/")
+
+proc onStream(req: Request; s: Stream) {.passive.} =
+  if path(req) == "/s/events":
+    var ok = streamWrite(s, StreamHead)
+    var i = 0
+    while ok and i < 3:
+      ok = streamWrite(s, "data: event " & $i & "\n\n")
+      i = i + 1
+  else:
+    discard streamWrite(s, StreamHead)
+    setHub(s)
+    st(gHubReady, true)
+    streamWaitClosed(s)
+    st(gHubLeft, true)
+
+proc waitFor(left: bool): bool {.passive.} =
+  var n = 0
+  while not isSet(left) and n < 2000:
+    sleepMs(1)
+    n = n + 1
+  result = isSet(left)
+
+proc readLen(c: Client; n: int) {.passive.} =
+  ## Read until `c.acc` holds `n` plaintext bytes or the connection ends.
+  var going = true
+  while going:
+    cDrain(c)
+    if c.acc.len >= n or c.ended or c.cut: going = false
+    elif not pull(c): going = false
+
 # ── the scenarios ───────────────────────────────────────────────────────
 
 proc clientTask() {.passive.} =
@@ -388,6 +436,47 @@ proc clientTask() {.passive.} =
     discard push(c)
     cClose(c)
 
+  section "streams over TLS"
+  block:
+    let c = connected(port)
+    discard cSend(c, "GET /s/events HTTP/1.1\r\nHost: localhost\r\n\r\n")
+    discard push(c)
+    untilEnd(c)
+    check c.acc == StreamHead & "data: event 0\n\ndata: event 1\n\ndata: event 2\n\n",
+          "the head and three events arrive in order"
+    check c.ended, "and the stream ends with a close notice, not a cut"
+    cClose(c)
+  block:
+    let c = connected(port)
+    discard cSend(c, "GET /s/hub HTTP/1.1\r\nHost: localhost\r\n\r\n")
+    discard push(c)
+    readLen(c, StreamHead.len)
+    check c.acc == StreamHead and waitFor(false), "a handler writes its head and parks"
+    c.acc.setLen(0)
+    let s = hub()
+    if s != nil:
+      check streamTryWrite(s, "data: one\n\n") and streamTryWrite(s, "data: two\n\n"),
+            "two events written from outside the handler are accepted"
+      readLen(c, 22)
+      check c.acc == "data: one\n\ndata: two\n\n", "and arrive in order"
+      c.acc.setLen(0)
+      let piece = pattern(StreamChunk)
+      var accepted = 0
+      while accepted < 2000 and streamTryWrite(s, piece): accepted = accepted + 1
+      check accepted > 0 and accepted < 2000,
+            "a client that stops reading is buffered to a limit, then refused"
+      readLen(c, accepted * StreamChunk)
+      var intact = c.acc.len == accepted * StreamChunk and not c.cut
+      var i = 0
+      while intact and i < accepted:
+        if substr(c.acc, i * StreamChunk, i * StreamChunk + 25) != substr(piece, 0, 25): intact = false
+        i = i + 1
+      check intact, "everything accepted decrypts whole and in order once the client reads"
+      streamShut(s)
+      untilEnd(c)
+      check waitFor(true), "shutting the stream wakes the handler"
+    cClose(c)
+
   section "what is not TLS"
   block:
     let fd = connectTo(port)
@@ -437,6 +526,7 @@ get("/big", big)
 post("/echo", echo)
 setTls(Cert, Key)
 setWsHandler(onWs)
+setStreamHandler(isStream, onStream)
 setBootTask(clientTask)
 var cfg = serverConfig()
 cfg.idleTimeoutMs = 300
