@@ -4,13 +4,16 @@ From an empty Linux machine to a passing test suite.
 
 Hashi builds with **Nimony**, the Nim 3 era compiler, not with a stock
 Nim 2 compiler. The Nimony toolchain is the only prerequisite; hashi has no
-dependencies beyond Nimony's standard library.
+dependencies beyond Nimony's standard library, except for the optional TLS
+module, which links aws-lc.
 
 ## What you need
 
 - Nim 2.2 (`nim`) and a C compiler, only to bootstrap Nimony. CI uses
   2.2.10, which bootstraps the pinned Nimony without any flags.
 - Nimony: <https://github.com/nim-lang/nimony>.
+- For TLS only: aws-lc, built from source (`git`, `cmake` and a C and C++
+  compiler). See "TLS" below.
 - For the benchmarks only: `wrk` and a Mummy checkout.
 
 **Platform.** Linux is what CI runs, over epoll or io_uring. `std/ioring`
@@ -64,6 +67,33 @@ build the same way:
 ../nimony/bin/nimony c -r examples/hello.nim
 ```
 
+### TLS
+
+`hashi/tls` binds [aws-lc](https://github.com/aws/aws-lc), and is the only
+module that links anything outside the Nimony standard library. Nothing
+imports it unless a program asks for TLS, so the rest of hashi builds and
+tests without it.
+
+Debian and Ubuntu do not package aws-lc. `tests/awslc_build` builds a pinned
+release into a prefix of your choosing, in under a minute:
+
+```
+tests/awslc_build ~/opt/awslc
+AWSLC=~/opt/awslc tests/run
+```
+
+With `AWSLC` set, `tests/run` also runs the TLS tests (`tests/test_tls*.nim`)
+against certificates it generates for the run; without it they are skipped
+and say so. The install uses aws-lc's distribution packaging mode: the
+libraries are `libssl-awslc` and `libcrypto-awslc` and the headers sit under
+`include/aws-lc/`, so it coexists with a system OpenSSL. A program that
+imports `hashi/tls` is compiled with the header and library directories:
+
+```
+nimony c --passC:-I$AWSLC/include/aws-lc --passL:-L$AWSLC/lib \
+         --passL:-Wl,-rpath,$AWSLC/lib app.nim
+```
+
 ## 3. Documentation
 
 ```
@@ -79,7 +109,8 @@ generates the API reference into `htmldocs/` with `nimony doc`, using
 `.github/workflows/test.yml` does everything above on a fresh runner: it
 checks out Nimony at the commit pinned in its `NIMONY_REF`, bootstraps it
 with a stable Nim 2, caches the result per pin, then runs the suite, builds
-every example, bench and smoke program, and generates the docs. On a push
+every example, bench and smoke program, and generates the docs. It also
+builds aws-lc with `tests/awslc_build`, cached, so the TLS tests run there. On a push
 to `main` a second job publishes the generated reference to GitHub Pages;
 the repository's Pages source must be set to "GitHub Actions" once.
 `.forgejo/workflows/test.yml` runs the same suite on a Forgejo runner that

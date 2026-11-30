@@ -52,9 +52,21 @@ jobs:
         working-directory: nimony
         run: nim c -r src/hastur/hastur --release build all
 
+      - name: Restore aws-lc
+        # The TLS library hashi/tls links; the script pins the release.
+        id: awslc-cache
+        uses: actions/cache@v4
+        with:
+          path: awslc
+          key: awslc-${{ runner.os }}-${{ hashFiles('hashi/tests/awslc_build') }}
+
+      - name: Build aws-lc
+        if: steps.awslc-cache.outputs.cache-hit != 'true'
+        run: hashi/tests/awslc_build "$PWD/awslc"
+
       - name: Unit tests and fuzzers
         working-directory: hashi
-        run: NIMONY=../nimony/bin/nimony tests/run --fuzz
+        run: NIMONY=../nimony/bin/nimony AWSLC="$PWD/../awslc" tests/run --fuzz
 
       - name: Examples, benches and smoke programs build
         working-directory: hashi

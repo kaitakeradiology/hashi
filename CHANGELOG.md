@@ -8,6 +8,17 @@ notes.
 
 ## [Unreleased]
 
+### Added
+
+- `hashi/tls`: TLS sessions on [aws-lc](https://github.com/aws/aws-lc),
+  server and client, with the caller moving the bytes: `feed` the ciphertext
+  received, call `handshake`, `read` and `write`, and send what `output`
+  reports. TLS 1.3 only unless `setVersions` allows 1.2. The module is
+  opt-in: nothing imports it by default, and it is the only one that links a
+  library outside the Nimony standard library. `tests/awslc_build` builds a
+  pinned aws-lc; `AWSLC=<prefix> tests/run` runs the TLS tests. The server
+  does not use it yet.
+
 ## [0.2.1] - 2026-11-29
 
 ### Added

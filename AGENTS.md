@@ -36,7 +36,10 @@ setup. Hashi has no dependencies beyond the Nimony standard library;
   (`waitAccept`/`waitRead`/`waitWrite`/`writeAll`). `src/hashi/net.nim`:
   listen-socket setup, the peer address, per-connection socket options, and
   the socket FFI `std/posix` lacks. `src/hashi/buffer.nim`: bulk byte
-  operations on a string buffer.
+  operations on a string buffer. `src/hashi/tls.nim`: TLS sessions on
+  aws-lc, the one module with a dependency outside the Nimony standard
+  library; its tests run when `AWSLC` names an aws-lc install
+  (`doc/building.md`).
 - `src/hashi.nim`: the umbrella (`import hashi` re-exports the application
   API) and the root module for `doc/gen`.
 - `tests/`: the unit tests and fuzzers `tests/run` drives; `tests/conformance/`:

@@ -1,0 +1,43 @@
+#!/usr/bin/env bash
+# Build aws-lc, the TLS library hashi/tls links, and install it into a
+# prefix of its own. The install uses aws-lc's distribution packaging mode:
+# shared libraries named libssl-awslc and libcrypto-awslc, headers under
+# include/aws-lc/, so it sits beside a system OpenSSL without a clash.
+#
+#   tests/awslc_build /path/to/prefix
+#   AWSLC=/path/to/prefix tests/run
+#
+# Needs git, cmake and a C and C++ compiler; uses ninja when it is there.
+# The source and build trees go beside the prefix (PREFIX.src) and can be
+# deleted afterwards. AWSLC_REF picks the release; the commit it must
+# resolve to is checked, so a moved tag fails the build.
+set -eu
+
+PREFIX="${1:?usage: tests/awslc_build /path/to/prefix}"
+AWSLC_REF="${AWSLC_REF:-v5.15.0}"
+AWSLC_COMMIT="${AWSLC_COMMIT:-4378134b6206a0a0fa62f31367d0729ca0780e4c}"
+
+mkdir -p "$PREFIX"
+PREFIX=$(cd "$PREFIX" && pwd)
+SRC="$PREFIX.src"
+
+if [ ! -d "$SRC/.git" ]; then
+  git clone -q --depth 1 -b "$AWSLC_REF" https://github.com/aws/aws-lc "$SRC"
+fi
+got=$(git -C "$SRC" rev-parse HEAD)
+[ "$got" = "$AWSLC_COMMIT" ] || {
+  echo "aws-lc $AWSLC_REF is $got, expected $AWSLC_COMMIT" >&2; exit 3; }
+
+gen=()
+command -v ninja >/dev/null && gen=(-GNinja)
+cmake -S "$SRC" -B "$SRC/build" "${gen[@]}" \
+  -DCMAKE_BUILD_TYPE=Release \
+  -DBUILD_SHARED_LIBS=ON \
+  -DENABLE_DIST_PKG=ON \
+  -DBUILD_TESTING=OFF \
+  -DDISABLE_GO=ON \
+  -DDISABLE_PERL=ON \
+  -DCMAKE_INSTALL_PREFIX="$PREFIX" >/dev/null
+cmake --build "$SRC/build" --parallel "${AWSLC_JOBS:-$(nproc)}" >/dev/null
+cmake --install "$SRC/build" >/dev/null
+echo "aws-lc $AWSLC_REF ($got) installed in $PREFIX"

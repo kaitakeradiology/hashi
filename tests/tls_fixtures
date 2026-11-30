@@ -1,0 +1,33 @@
+#!/usr/bin/env bash
+# Generate the certificates the TLS tests read, into nimcache/tls/, with the
+# aws-lc command-line tool from the install $AWSLC names. Two unrelated
+# self-signed P-256 pairs for localhost: cert.pem/key.pem and
+# other-cert.pem/other-key.pem. They are made per run and never committed.
+set -eu
+
+cd "$(dirname "$0")/.."
+: "${AWSLC:?set AWSLC to an aws-lc install prefix}"
+tool="$AWSLC/bin/aws-lc-openssl"
+[ -x "$tool" ] || { echo "no aws-lc-openssl under $AWSLC/bin" >&2; exit 2; }
+export LD_LIBRARY_PATH="$AWSLC/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+
+out=nimcache/tls
+mkdir -p "$out"
+cat > "$out/req.cnf" <<'EOF'
+[req]
+distinguished_name = dn
+x509_extensions = ext
+prompt = no
+[dn]
+CN = localhost
+[ext]
+subjectAltName = DNS:localhost,IP:127.0.0.1,IP:::1
+basicConstraints = critical,CA:TRUE
+EOF
+
+for name in "" other-; do
+  "$tool" genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 \
+    -out "$out/${name}key.pem" 2>/dev/null
+  "$tool" req -x509 -new -key "$out/${name}key.pem" -out "$out/${name}cert.pem" \
+    -days 2 -config "$out/req.cnf" 2>/dev/null
+done
