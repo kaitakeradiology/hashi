@@ -16,8 +16,13 @@ notes.
   reports. TLS 1.3 only unless `setVersions` allows 1.2. The module is
   opt-in: nothing imports it by default, and it is the only one that links a
   library outside the Nimony standard library. `tests/awslc_build` builds a
-  pinned aws-lc; `AWSLC=<prefix> tests/run` runs the TLS tests. The server
-  does not use it yet.
+  pinned aws-lc; `AWSLC=<prefix> tests/run` runs the TLS tests.
+- `setTls(certFile, keyFile)` (`hashi/http/server`), in a build with
+  `-d:hashiTls`: every listener serves HTTP/1.1 over TLS 1.3. The handshake
+  runs under the idle timeout, every response and rejection is encrypted,
+  and the connection ends with a close notice. Not yet over TLS: a WebSocket
+  upgrade is answered 501, and `serve` refuses to start with an SSE handler
+  set. A build without the flag is unchanged and links nothing new.
 
 ## [0.2.1] - 2026-11-29
 

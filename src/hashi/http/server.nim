@@ -39,6 +39,8 @@ import hashi/log
 import hashi/bootcfg
 import hashi/loop
 import hashi/buffer
+when defined(hashiTls):
+  import hashi/tls
 
 # ── registries ──────────────────────────────────────────────────────────
 
@@ -171,6 +173,45 @@ proc addWsListener*(port: uint16; handler: WsHandler; bindAddr = ""): bool =
   table[].add Listener(port: port, bindAddr: bindAddr, handler: handler)
   result = true
 
+# ── TLS ─────────────────────────────────────────────────────────────────
+
+when defined(hashiTls):
+  type TlsFiles = object
+    cert, key: string
+
+  var gTlsFiles: Frozen[TlsFiles]
+  var gTlsCtx: Frozen[TlsContext]
+
+  proc setTls*(certFile, keyFile: string) =
+    ## Serve TLS on every listener: `certFile` is the PEM certificate chain,
+    ## the server's own certificate first, and `keyFile` its PEM private
+    ## key. TLS 1.3 only. Call before `serve`, which exits 1 when either
+    ## file does not load or they do not match. Present only in a build with
+    ## `-d:hashiTls`, which links aws-lc (see `hashi/tls`).
+    ##
+    ## A WebSocket upgrade on a TLS connection is answered 501, and `serve`
+    ## refuses to start with both TLS and an SSE handler set.
+    publish(gTlsFiles, TlsFiles(cert: certFile, key: keyFile))
+
+  proc loadTls() =
+    ## Build the context `setTls` asked for, or exit 1 saying why not.
+    let files = view(gTlsFiles)
+    if files[].cert.len == 0 and files[].key.len == 0: return
+    var ctx = default(TlsContext)
+    if not serverContext(files[].cert, files[].key, ctx):
+      log(LogLevel.error, "hashi http: cannot load the TLS certificate " & files[].cert &
+                          " with key " & files[].key & " — " & tlsError())
+      quit(1)
+    if hasSseHandler():
+      log(LogLevel.error, "hashi http: an SSE handler cannot be served over TLS")
+      quit(1)
+    publish(gTlsCtx, ctx)
+    log(info, "hashi http: TLS on, certificate " & files[].cert)
+
+  proc tlsOn(): bool {.inline.} =
+    ## Whether connections are served over TLS.
+    usable(view(gTlsCtx)[])
+
 # ── the connection driver ───────────────────────────────────────────────
 
 type
@@ -186,6 +227,8 @@ type
     bodyPos: int                ## chunked body: bytes of `acc` already decoded
     hb: HeadBuf                 ## each response's head, written in place
     linger: bool                ## end with a lingering close (see `handleConn`)
+    when defined(hashiTls):
+      tls: TlsSession           ## usable when the connection is served over TLS
 
   HeadOutcome = enum
     hoOk        ## `c.req` holds a complete head
@@ -201,15 +244,46 @@ type
     boTooBig    ## Content-Length over `maxBodySize`
     boMore      ## incomplete, and nothing more has arrived yet
 
+when defined(hashiTls):
+  proc secure(c: Conn): bool {.inline.} =
+    ## Whether `c` is served over TLS.
+    usable(c.tls)
+
+  proc decrypt(c: Conn; n: int): int =
+    ## Give the session the `n` bytes of ciphertext in `c.rbuf` and read the
+    ## plaintext they complete back into it: `read`'s answer.
+    discard feed(c.tls, addr c.rbuf[0], n)
+    result = read(c.tls, addr c.rbuf[0], c.rbuf.len)
+
+  proc tlsFillNow(c: Conn): int =
+    ## `readNow`'s answer for plaintext: what the session already holds,
+    ## then what the socket has that completes a record.
+    result = read(c.tls, addr c.rbuf[0], c.rbuf.len)
+    while result == TlsWantInput:
+      let n = readNow(c.fd, addr c.rbuf[0], c.rbuf.len)
+      if n <= 0: return n
+      result = decrypt(c, n)
+
+  proc encrypt(c: Conn; data: string; ct: var string): bool =
+    ## Encrypt `data` and append the records to `ct`. False when the
+    ## session has failed.
+    result = write(c.tls, readRawData(data, 0), data.len) == data.len
+    if result: takeOutput(c.tls, ct)
+else:
+  template secure(c: Conn): bool = false
+
 proc fillNow(c: Conn): int =
   ## Append to `c.acc` what has already arrived: `readNow`'s answer.
-  result = readNow(c.fd, addr c.rbuf[0], c.rbuf.len)
+  when defined(hashiTls):
+    result = if secure(c): tlsFillNow(c) else: readNow(c.fd, addr c.rbuf[0], c.rbuf.len)
+  else:
+    result = readNow(c.fd, addr c.rbuf[0], c.rbuf.len)
   if result > 0:
     addInflight(result)
     appendBytes(c.acc, addr c.rbuf[0], result)
 
-proc waitFill(c: Conn): int {.passive.} =
-  ## Wait on the ring for the next read into `c.acc`, with the idle deadline
+proc timedRead(c: Conn): int {.passive.} =
+  ## Wait on the ring for the next read into `c.rbuf`, with the idle deadline
   ## (`ServerConfig.idleTimeoutMs`) armed for the duration of the wait. Any
   ## inbound byte resets the window, so only a silent peer is reaped. Writes
   ## are deliberately untimed: under TCP flow control a slow-but-alive reader
@@ -231,6 +305,28 @@ proc waitFill(c: Conn): int {.passive.} =
       if not claimDeadline(c.fd, armed): result = 0
     else:
       setDeadline(c.fd, 0'i64)
+
+when defined(hashiTls):
+  proc tlsWaitFill(c: Conn): int {.passive.} =
+    ## `waitFill` over TLS: wait until the reads complete a record, then
+    ## append its plaintext to `c.acc`. 0 when the peer closed, in order or
+    ## not, or went silent past the idle deadline.
+    result = TlsWantInput
+    while result == TlsWantInput:
+      let n = timedRead(c)
+      result = if n > 0: decrypt(c, n) else: 0
+    if result > 0:
+      addInflight(result)
+      appendBytes(c.acc, addr c.rbuf[0], result)
+    else:
+      result = 0
+
+proc waitFill(c: Conn): int {.passive.} =
+  ## Wait for the next read (`timedRead`) and append it to `c.acc`: the
+  ## plaintext count, or 0 or less when the peer is gone or was reaped.
+  when defined(hashiTls):
+    if secure(c): return tlsWaitFill(c)
+  result = timedRead(c)
   if result > 0:
     addInflight(result)
     appendBytes(c.acc, addr c.rbuf[0], result)
@@ -240,12 +336,22 @@ proc lingersAfter(status: int): bool =
   ## its cap, a request on a WebSocket-only listener, a refused origin.
   status == 413 or status == 431 or status == 426 or status == 403
 
+proc sendAll(c: Conn; data: string): bool {.passive.} =
+  ## Write all of `data` to the client, encrypted on a TLS connection.
+  ## False when the peer is gone.
+  when defined(hashiTls):
+    if secure(c):
+      var ct = newStringOfCap(data.len + 64)
+      if not encrypt(c, data, ct): return false
+      return writeAll(c.fd, ct)
+  result = writeAll(c.fd, data)
+
 proc reject(c: Conn; status: int) {.passive.} =
   ## Answer `status` with an empty body and `Connection: close`; the caller
   ## ends the connection. Once the whole response is written, a 413, 431,
   ## 426 or 403 marks the connection to linger; a 400 does not, since the
   ## client's framing is already in doubt.
-  if writeAll(c.fd, serialize(newResponse(status), closing = true)) and lingersAfter(status):
+  if sendAll(c, serialize(newResponse(status), closing = true)) and lingersAfter(status):
     c.linger = true
 
 proc sentMore(c: Conn; consumed: int): bool =
@@ -396,7 +502,7 @@ proc upgradeToWs(c: Conn; req: Request; ip: string; extraIdx: int) {.passive.} =
       let resp = runAfter(routerView()[], req, sc.get(default(Response)))
       # A claim lingers only when the client sent more than the upgrade
       # request: frames written ahead of the 101 they expected.
-      if writeAll(c.fd, serialize(resp, req.httpMethod, closing = true)) and
+      if sendAll(c, serialize(resp, req.httpMethod, closing = true)) and
          sentMore(c, req.headBytes):
         c.linger = true
       accessLog(ip, resp.status, req.httpMethod, req.target, int((getMonoTime() - t0).inMicroseconds))
@@ -442,6 +548,18 @@ proc sendNow(c: Conn; resp: Response; httpMethod: string; closing: bool;
   ## Write `resp` to the connection as far as the socket takes it: the head
   ## from `c.hb` and the body in one gather write. 1 when all of it went, -1
   ## when the peer is gone, 0 with the unsent bytes in `rest` otherwise.
+  ## On a TLS connection the response is encrypted whole first, and `rest`
+  ## is ciphertext: the caller writes it to the socket as it is.
+  when defined(hashiTls):
+    if secure(c):
+      let all = serialize(resp, httpMethod, closing = closing)
+      var ct = newStringOfCap(all.len + 64)
+      if not encrypt(c, all, ct): return -1
+      let n = writeNow(c.fd, ct, 0)
+      if n < 0: return -1
+      if n == ct.len: return 1
+      rest = substr(ct, n)
+      return 0
   let headLen = serializeHead(c.hb, resp, httpMethod, closing = closing)
   if headLen < 0:
     rest = serialize(resp, httpMethod, closing = closing)
@@ -480,7 +598,7 @@ proc serveSse(c: Conn; req: Request; ip: string; need: int) {.passive.} =
   let sc = runBefore(routerView()[], req)
   if sc.isSome:
     let resp = runAfter(routerView()[], req, sc.get(default(Response)))
-    if writeAll(c.fd, serialize(resp, req.httpMethod, closing = true)) and
+    if sendAll(c, serialize(resp, req.httpMethod, closing = true)) and
        sentMore(c, need):
       c.linger = true
     accessLog(ip, resp.status, req.httpMethod, req.target, int((getMonoTime() - t0).inMicroseconds))
@@ -537,6 +655,47 @@ proc drainLinger(c: Conn) {.passive.} =
     else:
       going = discardNow(c)
 
+when defined(hashiTls):
+  proc sendTlsOutput(c: Conn): bool {.passive.} =
+    ## Write what the session has ready. False when the peer is gone.
+    var ct = ""
+    takeOutput(c.tls, ct)
+    result = ct.len == 0 or writeAll(c.fd, ct)
+
+  proc tlsFailure(c: Conn): string =
+    ## Why the handshake just failed, after trying to send the alert that
+    ## tells the client. Call straight after the failing `handshake`.
+    result = tlsError()
+    var ct = ""
+    takeOutput(c.tls, ct)
+    if ct.len > 0: discard writeNow(c.fd, ct, 0)
+
+  proc tlsAccept(c: Conn): bool {.passive.} =
+    ## Run the TLS handshake on a fresh connection, each wait for the client
+    ## under the idle deadline. False when it fails or the client goes away.
+    c.tls = newServerSession(view(gTlsCtx)[])
+    var step = handshake(c.tls)
+    while step == tsWantInput:
+      if not sendTlsOutput(c): return false
+      let n = timedRead(c)
+      if n <= 0: return false
+      discard feed(c.tls, addr c.rbuf[0], n)
+      step = handshake(c.tls)
+    if step == tsDone:
+      result = sendTlsOutput(c)
+    else:
+      log(debug, "tls: handshake with " & c.peer & " failed — " & tlsFailure(c))
+      result = false
+
+  proc tlsEnd(c: Conn) =
+    ## Tell the client this side is done, if the socket takes the notice
+    ## without waiting, and release the session.
+    shutdown(c.tls)
+    var ct = ""
+    takeOutput(c.tls, ct)
+    if ct.len > 0: discard writeNow(c.fd, ct, 0)
+    free(c.tls)
+
 proc handleConn(fd: cint; extraIdx: int) {.passive.} =
   ## The keep-alive connection driver; see the module doc for the request
   ## lifecycle. `extraIdx` is -1 on the main listener, else the secondary
@@ -558,6 +717,8 @@ proc handleConn(fd: cint; extraIdx: int) {.passive.} =
   let viaProxy = isTrustedProxy(c.peer)
   let peerIp = if viaProxy: "" else: attributedClientIp(c.peer, @[], "")
   var keepGoing = true
+  when defined(hashiTls):
+    if tlsOn(): keepGoing = tlsAccept(c)
   while keepGoing:
     keepGoing = false
     var ho = headNow(c)
@@ -576,7 +737,9 @@ proc handleConn(fd: cint; extraIdx: int) {.passive.} =
     of hoOk:
       let ip = if viaProxy: clientIp(c.req, c.peer) else: peerIp
       c.req.remoteAddress = ip
-      if c.facts.upgrade and isWebSocketUpgrade(c.req):
+      if secure(c) and c.facts.upgrade and isWebSocketUpgrade(c.req):
+        reject(c, 501)
+      elif c.facts.upgrade and isWebSocketUpgrade(c.req):
         if extraIdx >= 0:
           # Socket peer and attributed client differ behind a proxy; if they
           # match when a proxy was expected, it is missing from
@@ -610,6 +773,8 @@ proc handleConn(fd: cint; extraIdx: int) {.passive.} =
             # worker from the others queued on it.
             if keepGoing and not waited: yieldTask()
   subInflight(c.acc.len)   # bytes never parsed leave the count here
+  when defined(hashiTls):
+    if secure(c): tlsEnd(c)
   when defined(posix):
     if c.linger and serverConfigView()[].lingerMs > 0 and tryEnterLinger():
       c.acc = ""
@@ -656,7 +821,12 @@ proc acceptLoop(listenFd: cint; extraIdx: int) {.passive.} =
         # outgrow the budget; new ones are refused, not queued.
         log(warn, "refusing connection: " & $serverConfigView()[].maxInflightBytes &
             " bytes already buffered across connections")
-        discard writeAll(fd.cint, serialize(newResponse(503), closing = true))
+        when defined(hashiTls):
+          # No session yet to carry a 503: a TLS client is closed unanswered.
+          if not tlsOn():
+            discard writeAll(fd.cint, serialize(newResponse(503), closing = true))
+        else:
+          discard writeAll(fd.cint, serialize(newResponse(503), closing = true))
         discard close(fd.cint)
       else:
         if serverConfigView()[].tcpNoDelay: net.setNoDelay(fd.cint)  # std/ioring has one too
@@ -765,6 +935,7 @@ proc serve*(port: uint16; config = serverConfig(); bindAddr = "";
     log(LogLevel.error, "hashi http: invalid trusted proxies — " & badProxies)
     quit(1)
   setServerConfig(config)
+  when defined(hashiTls): loadTls()
   sealBootConfig()
   let nofile = openFileLimit()
   setLingerCap((if nofile > 0: min(MaxFds, nofile) else: MaxFds) div 4)

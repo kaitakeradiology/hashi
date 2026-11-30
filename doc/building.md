@@ -94,6 +94,22 @@ nimony c --passC:-I$AWSLC/include/aws-lc --passL:-L$AWSLC/lib \
          --passL:-Wl,-rpath,$AWSLC/lib app.nim
 ```
 
+The server serves TLS when the program is built with `-d:hashiTls` and
+calls `setTls` before `serve`:
+
+```nim
+setTls("/etc/app/cert.pem", "/etc/app/key.pem")
+serve(8443'u16)
+```
+
+Every listener then speaks HTTP/1.1 over TLS 1.3 and nothing else. WebSocket
+and Server-Sent Events are not served over TLS yet. Behind nginx, turn on
+upstream keep-alive (`keepalive` in the `upstream` block, with
+`proxy_http_version 1.1` and an empty `Connection` header) so that requests
+reuse a session and do not each pay a handshake, and have nginx verify the
+certificate (`proxy_ssl_verify on` with `proxy_ssl_trusted_certificate` and
+`proxy_ssl_name`).
+
 ## 3. Documentation
 
 ```
