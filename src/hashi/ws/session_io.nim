@@ -36,6 +36,8 @@ import hashi/ws/frame
 import hashi/ws/protocol
 import hashi/ws/session
 import hashi/ws/outq
+when defined(hashiTls):
+  import hashi/private/tlslink
 
 when not defined(windows):
   proc cRecv(fd: cint; buf: pointer; len: csize_t; flags: cint): int {.importc: "recv", header: "<sys/socket.h>".}
@@ -96,6 +98,20 @@ proc frameOpcode(data: string): int =
   ## The opcode of the frame `data` starts with, or -1 when it is empty.
   result = if data.len > 0: int(uint8(data[0]) and 0x0F'u8) else: -1
 
+when defined(hashiTls):
+  proc sealed(ws: WsConn; p: pointer; n: int): string =
+    ## The `n` bytes at `p` as TLS records; empty when the session failed.
+    result = newStringOfCap(n + 64)
+    let l = ws.link
+    if l == nil or not encrypt(l, p, n, result): result.setLen(0)
+
+  proc secureWrite(ws: WsConn; p: pointer; n: int): int {.passive.} =
+    ## `waitWrite` for a TLS connection: encrypt the `n` bytes at `p` and
+    ## write all of the records. `n`, or -1 when the peer is gone. The
+    ## caller holds the write guard, which keeps the records in order.
+    let ct = sealed(ws, p, n)
+    result = if ct.len > 0 and writeAll(ws.fd, ct): n else: -1
+
 proc writeAllUnguarded(ws: WsConn; data: string): bool {.passive.} =
   ## `wsWriteAll`'s write, for a caller that holds the guard.
   result = true
@@ -109,7 +125,12 @@ proc writeAllUnguarded(ws: WsConn; data: string): bool {.passive.} =
     var wOff = 0
     while wOff < clen and cont:
       let t0 = getMonoTime()
-      let w = waitWrite(ws.fd, addr wbuf[wOff], clen - wOff)
+      var w = 0
+      when defined(hashiTls):
+        if ws.link != nil: w = secureWrite(ws, addr wbuf[wOff], clen - wOff)
+        else: w = waitWrite(ws.fd, addr wbuf[wOff], clen - wOff)
+      else:
+        w = waitWrite(ws.fd, addr wbuf[wOff], clen - wOff)
       ws.sendBlockedNs = ws.sendBlockedNs + (getMonoTime() - t0).inNanoseconds
       ws.writeSyscalls = ws.writeSyscalls + 1
       if w <= 0:
@@ -210,7 +231,12 @@ proc writeSendBuf(ws: WsConn; total: int): bool {.passive.} =
   var cont = result
   while off < total and cont:
     let t0 = getMonoTime()
-    let w = waitWrite(ws.fd, addr ws.sbuf[off], total - off)
+    var w = 0
+    when defined(hashiTls):
+      if ws.link != nil: w = secureWrite(ws, addr ws.sbuf[off], total - off)
+      else: w = waitWrite(ws.fd, addr ws.sbuf[off], total - off)
+    else:
+      w = waitWrite(ws.fd, addr ws.sbuf[off], total - off)
     ws.sendBlockedNs = ws.sendBlockedNs + (getMonoTime() - t0).inNanoseconds
     ws.writeSyscalls = ws.writeSyscalls + 1
     if w <= 0:
@@ -265,6 +291,9 @@ type KeepaliveStep = enum
 proc recvNow(ws: WsConn): int =
   ## Non-blocking recv into `ws.rbuf`: the bytes read, 0 when the peer has
   ## closed, `ReadLater` when nothing has arrived, -1 on an error.
+  when defined(hashiTls):
+    let l = ws.link
+    if l != nil: return recvNow(l, ws.fd, addr ws.rbuf[0], ws.rbuf.len)
   result = ReadLater
   var done = false
   while not done:

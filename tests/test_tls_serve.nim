@@ -29,6 +29,9 @@ const
   Cert = "nimcache/tls/cert.pem"
   Key = "nimcache/tls/key.pem"
   BigLen = 4_000_000
+  StreamEchoes = 200
+  StreamFrames = 100
+  StreamChunk = 32 * 1024
 
 var gPort: int        # onBound's port (atomic)
 var gClientDone: bool # the client task finished (atomic)
@@ -65,9 +68,11 @@ type
     acc: string       ## plaintext received
     ended: bool       ## the server's close_notify was read
     cut: bool         ## the socket ended or failed
+    frOp: int         ## the last WebSocket frame read: its opcode, -1 for none
+    frData: string    ## and its payload
 
 proc newClient(fd: cint): Client =
-  result = Client(fd: fd, acc: "", ended: false, cut: false,
+  result = Client(fd: fd, acc: "", ended: false, cut: false, frOp: -1, frData: "",
                   tls: newClientSession(cast[ptr TlsContext](ld(gTrust))[], "localhost"))
 
 proc cOut(c: Client): string =
@@ -156,6 +161,60 @@ proc untilEnd(c: Client) {.passive.} =
     if c.ended or c.cut: going = false
     elif not pull(c): going = false
 
+proc upgradeRequest(path: string): string =
+  "GET " & path & " HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\n" &
+  "Connection: Upgrade\r\nSec-WebSocket-Version: 13\r\n" &
+  "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n"
+
+proc wsFrame(op: int; payload: string): string =
+  ## One final client frame, masked.
+  result = newStringOfCap(payload.len + 14)
+  result.add char(0x80 or op)
+  if payload.len < 126:
+    result.add char(0x80 or payload.len)
+  elif payload.len < 65536:
+    result.add char(0x80 or 126)
+    result.add char(payload.len shr 8)
+    result.add char(payload.len and 0xff)
+  else:
+    result.add char(0x80 or 127)
+    for i in 0 ..< 8: result.add char((payload.len shr (8 * (7 - i))) and 0xff)
+  const key = [0x11, 0x22, 0x33, 0x44]
+  for i in 0 ..< 4: result.add char(key[i])
+  for i in 0 ..< payload.len:
+    result.add char(ord(payload[i]) xor key[i and 3])
+
+proc takeFrame(c: Client): bool =
+  ## Move the first complete server frame in `c.acc` to `c.frOp`/`c.frData`.
+  if c.acc.len < 2: return false
+  var n = ord(c.acc[1]) and 0x7f
+  var h = 2
+  if n == 126:
+    if c.acc.len < 4: return false
+    n = (ord(c.acc[2]) shl 8) or ord(c.acc[3])
+    h = 4
+  elif n == 127:
+    if c.acc.len < 10: return false
+    n = 0
+    for i in 2 ..< 10: n = (n shl 8) or ord(c.acc[i])
+    h = 10
+  if c.acc.len < h + n: return false
+  c.frOp = ord(c.acc[0]) and 0x0f
+  c.frData = substr(c.acc, h, h + n - 1)
+  dropPrefix(c.acc, h + n)
+  result = true
+
+proc nextFrame(c: Client) {.passive.} =
+  ## Read one server frame; `c.frOp` is -1 when the connection ended first.
+  c.frOp = -1
+  c.frData = ""
+  var going = true
+  while going:
+    cDrain(c)
+    if takeFrame(c): going = false
+    elif c.ended or c.cut: going = false
+    elif not pull(c): going = false
+
 proc connected(port: uint16): Client {.passive.} =
   result = newClient(connectTo(port))
   if not shakeHands(result): result.cut = true
@@ -174,6 +233,45 @@ proc echo(req: Request): Response {.nimcall, raises.} =
 
 proc big(req: Request): Response {.nimcall, raises.} =
   newResponse(200, pattern(BigLen))
+
+proc streamOut(ws: WsConn; q: OutQueue) {.passive.} =
+  ## A saturating producer of binary frames, as in examples/ws_queued.nim.
+  var chunk = newSeq[byte](StreamChunk)
+  while ws.open:
+    case wsEnqueue(q, lnStream, chunk, true, 1)
+    of eqClosed: ws.open = false
+    of eqFull: wsAwaitSpace(q, lnStream)
+    of eqOk: discard
+
+proc queued(ws: WsConn) {.passive.} =
+  ## Echo text on the control lane while `streamOut` fills the stream lane.
+  let q = newOutQueue()
+  useOutQueue(ws, q)
+  spawnTask wsWriterLoop(ws, q)
+  spawnTask streamOut(ws, q)
+  while ws.open:
+    let m = wsRecv(ws)
+    if m.kind == wmText:
+      var queued = false
+      while not queued:
+        case wsEnqueue(q, lnControl, m.data, false)
+        of eqFull: wsAwaitSpace(q, lnControl)
+        else: queued = true
+    elif m.kind == wmClose:
+      ws.open = false
+  submitAll(closeQueue(q))
+  wsAwaitWriterDone(q)
+
+proc echoing(ws: WsConn) {.passive.} =
+  var running = true
+  while running:
+    let m = wsRecv(ws)
+    if m.kind == wmClose: running = false
+    elif not wsSend(ws, m.data, m.kind == wmBinary): running = false
+
+proc onWs(ws: WsConn) {.passive.} =
+  if ws.path == "/stream": queued(ws)
+  else: echoing(ws)
 
 # ── the scenarios ───────────────────────────────────────────────────────
 
@@ -230,12 +328,64 @@ proc clientTask() {.passive.} =
     untilEnd(c)
     check c.ended, "followed by an orderly end"
     cClose(c)
+  section "WebSocket over TLS"
   block:
     let c = connected(port)
-    let r = roundTrip(c, "GET /chat HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\n" &
-                         "Connection: Upgrade\r\nSec-WebSocket-Version: 13\r\n" &
-                         "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n")
-    check startsWith(r, "HTTP/1.1 501"), "a WebSocket upgrade over TLS is 501 for now"
+    let r = roundTrip(c, upgradeRequest("/chat"))
+    check startsWith(r, "HTTP/1.1 101"), "the upgrade is accepted"
+    c.acc.setLen(0)
+    discard cSend(c, wsFrame(1, "hello"))
+    discard push(c)
+    nextFrame(c)
+    check c.frOp == 1 and c.frData == "hello", "a text message is echoed"
+    let blob = pattern(70_000)
+    discard cSend(c, wsFrame(2, blob))
+    discard push(c)
+    nextFrame(c)
+    check c.frOp == 2 and c.frData == blob, "a 70 kB binary message is echoed whole"
+    discard cSend(c, wsFrame(9, "p"))
+    discard push(c)
+    nextFrame(c)
+    check c.frOp == 10 and c.frData == "p", "a ping is answered"
+    discard cSend(c, wsFrame(8, "\x03\xe8"))
+    discard push(c)
+    nextFrame(c)
+    check c.frOp == 8, "a close is answered with a close"
+    untilEnd(c)
+    check c.ended, "and the session then ends in order"
+    cClose(c)
+  block:
+    # A reader and a writer task on one connection: binary frames stream
+    # out while text frames are echoed. Any record written out of order, or
+    # a session used by both at once, fails decryption on this side.
+    let c = connected(port)
+    let r = roundTrip(c, upgradeRequest("/stream"))
+    check startsWith(r, "HTTP/1.1 101"), "the upgrade for the streaming handler is accepted"
+    c.acc.setLen(0)
+    var echoes = 0
+    var binaries = 0
+    var wrong = 0
+    var sent = 0
+    while (echoes < StreamEchoes or binaries < StreamFrames) and not c.cut and not c.ended:
+      if sent < StreamEchoes and sent <= echoes + 4:
+        discard cSend(c, wsFrame(1, "echo " & $sent))
+        discard push(c)
+        sent = sent + 1
+      nextFrame(c)
+      if c.frOp == 1:
+        if c.frData != "echo " & $echoes: wrong = wrong + 1
+        echoes = echoes + 1
+      elif c.frOp == 2:
+        if c.frData.len != StreamChunk: wrong = wrong + 1
+        binaries = binaries + 1
+      else:
+        wrong = wrong + 1
+    check echoes == StreamEchoes and wrong == 0 and not c.cut,
+          $StreamEchoes & " echoes come back in order between the streamed frames"
+    check binaries >= StreamFrames and wrong == 0,
+          "with at least " & $StreamFrames & " streamed frames intact around them"
+    discard cSend(c, wsFrame(8, "\x03\xe8"))
+    discard push(c)
     cClose(c)
 
   section "what is not TLS"
@@ -286,6 +436,7 @@ get("/ok", ok)
 get("/big", big)
 post("/echo", echo)
 setTls(Cert, Key)
+setWsHandler(onWs)
 setBootTask(clientTask)
 var cfg = serverConfig()
 cfg.idleTimeoutMs = 300

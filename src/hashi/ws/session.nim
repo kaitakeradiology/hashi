@@ -18,6 +18,8 @@ import hashi/ws/protocol
 import hashi/ws/outq
 import hashi/ws/outq_pacing
 import hashi/bootcfg
+when defined(hashiTls):
+  import hashi/private/tlslink
 
 type
   WsMsgKind* = enum
@@ -37,6 +39,9 @@ type
     ## in `hashi/ws/session_io`. A `ref` so passive ops (which cannot take
     ## `var` params) mutate it in place.
     fd*: cint                     ## the client socket
+    when defined(hashiTls):
+      link*: nil TlsLink          ## the connection's TLS session, when it has one;
+                                  ## the server sets it at the upgrade
     acc*: string                  ## buffered, not-yet-parsed inbound bytes
     st*: WsState                  ## fragmentation / protocol state
     open*: bool                   ## false once closed or EOF — the handler's loop guard

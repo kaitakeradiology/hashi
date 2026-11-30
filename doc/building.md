@@ -102,8 +102,8 @@ setTls("/etc/app/cert.pem", "/etc/app/key.pem")
 serve(8443'u16)
 ```
 
-Every listener then speaks HTTP/1.1 over TLS 1.3 and nothing else. WebSocket
-and Server-Sent Events are not served over TLS yet. Behind nginx, turn on
+Every listener then speaks TLS 1.3 and nothing else, for HTTP/1.1 and for
+WebSocket. Server-Sent Events are not served over TLS yet. Behind nginx, turn on
 upstream keep-alive (`keepalive` in the `upstream` block, with
 `proxy_http_version 1.1` and an empty `Connection` header) so that requests
 reuse a session and do not each pay a handshake, and have nginx verify the
