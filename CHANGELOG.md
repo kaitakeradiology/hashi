@@ -8,6 +8,28 @@ notes.
 
 ## [Unreleased]
 
+## [0.2.3] - 2026-12-01
+
+### Fixed
+
+- A handler that blocks its worker, such as one waiting on a synchronous
+  database call, no longer holds up every other connection. Since 0.2.0 the
+  accept loop ran on a pool worker and each connection it accepted went to
+  that worker's own queue, which the worker claims in bursts and runs in
+  turn: one blocked handler stalled the connections behind it and, when it
+  shared the accept loop's worker, stopped new connections being accepted.
+  On POSIX `serve` now accepts on its own thread, which runs no handler, and
+  hands each connection to the next worker in turn. Windows still accepts
+  through the ring, and spreads connections the same way. Throughput with
+  `wrk` is unchanged.
+
+### Added
+
+- `spawnTaskSpread` (`hashi/loop`): start a passive call on the next worker's
+  queue in turn rather than the calling worker's. `loopStopRequested` and
+  `finishLoop`, for a thread that waits in a loop of its own instead of
+  `runLoop`.
+
 ## [0.2.2] - 2026-12-01
 
 ### Added

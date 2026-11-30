@@ -21,7 +21,7 @@
 
 import std/[syncio, opt, strutils, monotimes, times]
 when defined(posix):
-  from std/posix/posix import close
+  from std/posix/posix import close, errno, EINTR, EAGAIN, ECONNABORTED
 import hashi/net      # on Windows also exports `close` (closesocket)
 import hashi/http/config
 import hashi/private/cfgview
@@ -803,52 +803,101 @@ proc handleConn(fd: cint; extraIdx: int) {.passive.} =
 
 # ── listeners and the loop ──────────────────────────────────────────────
 
+proc refuseBusy(fd: cint) {.passive.} =
+  ## The 503 for a connection over the aggregate cap, then the close.
+  when defined(hashiTls):
+    # No session yet to carry a 503: a TLS client is closed unanswered.
+    if not tlsOn():
+      discard writeAll(fd, serialize(newResponse(503), closing = true))
+  else:
+    discard writeAll(fd, serialize(newResponse(503), closing = true))
+  discard close(fd)
+
+proc admitConn(fd: cint; extraIdx: int) =
+  ## Refuse an accepted connection or start its driver on the pool. Sync: on
+  ## POSIX `serve`'s own thread calls it, on Windows `acceptLoop` does.
+  # Before any refusal: a readiness backend's ring transfers need an
+  # O_NONBLOCK fd, and the 503 writes through the ring.
+  setNonBlocking(fd)
+  when defined(windows):
+    # The ring's accepted socket is whatever AcceptEx made it: make it ours
+    # alone, so a child process this one spawns never holds the connection.
+    if not setNoInherit(fd):
+      log(warn, "refusing connection: cannot make the accepted socket non-inheritable")
+      discard close(fd)
+      return
+  if not fdTracked(fd):
+    # connreg's deadline table is indexed by fdSlot(fd), so an fd whose slot
+    # is at or past MaxFds cannot be tracked. Refuse it; this caps concurrent
+    # connections. (A Winsock handle indexes by fd shr 2, see connreg.)
+    when defined(windows):
+      log(warn, "refusing handle " & $fd.int & " (slot " & $fdSlot(fd) &
+          " >= MaxFds " & $MaxFds & ", at connection cap)")
+    else:
+      log(warn, "refusing fd " & $fd.int & " >= MaxFds " & $MaxFds & " (at connection cap)")
+    discard close(fd)
+  elif serverConfigView()[].maxInflightBytes > 0 and
+       inflightBytes() >= serverConfigView()[].maxInflightBytes:
+    # The aggregate cap: per-connection caps bound one connection, this
+    # bounds all of them. Bytes already buffered by live connections
+    # outgrow the budget; new ones are refused, not queued.
+    log(warn, "refusing connection: " & $serverConfigView()[].maxInflightBytes &
+        " bytes already buffered across connections")
+    spawnTaskSpread refuseBusy(fd)
+  else:
+    if serverConfigView()[].tcpNoDelay: net.setNoDelay(fd)  # std/ioring has one too
+    setKeepalive(fd, serverConfigView()[].keepaliveIdleSec, serverConfigView()[].keepaliveIntvlSec,
+                 serverConfigView()[].keepaliveCnt, serverConfigView()[].userTimeoutMs)
+    spawnTaskSpread handleConn(fd, extraIdx)
+
+when defined(posix):
+  type PollFd {.importc: "struct pollfd", header: "<poll.h>", bycopy.} = object
+    fd: cint
+    events: int16
+    revents: int16
+  proc cPoll(fds: nil ptr PollFd; n: culong; timeoutMs: cint): cint {.importc: "poll", header: "<poll.h>".}
+  proc cAccept(fd: cint; address, addressLen: nil pointer): cint {.importc: "accept", header: "<sys/socket.h>".}
+
+  const
+    PollIn = 1'i16       ## POLLIN, the same value on every POSIX system
+    AcceptPollMs = 10    ## how often the accept loop looks at the stop flag
+
+  proc acceptUntilStop(fds: seq[cint]; extraIdx: seq[int]) =
+    ## Accept on `serve`'s own thread until `stopLoop`: wait for any listener
+    ## to be readable, accept everything pending on it, and hand each
+    ## connection to the next worker in turn. This thread runs no handler, so a
+    ## handler that blocks its worker (a synchronous database call) cannot stop
+    ## new connections being accepted. A ring accept would resume on whichever
+    ## worker polled it, and wait behind any handler blocking that worker.
+    var pfds = newSeq[PollFd](fds.len)
+    for i in 0 ..< fds.len:
+      pfds[i] = PollFd(fd: fds[i], events: PollIn, revents: 0)
+    while not loopStopRequested():
+      if cPoll(addr pfds[0], culong(pfds.len), cint(AcceptPollMs)) <= 0: continue
+      var backOff = false
+      for i in 0 ..< pfds.len:
+        if (pfds[i].revents and PollIn) == 0: continue
+        while true:
+          let fd = cAccept(pfds[i].fd, nil, nil)
+          if fd >= 0:
+            admitConn(fd, extraIdx[i])
+          else:
+            let e = errno()
+            if e == EINTR or e == ECONNABORTED: continue
+            # EMFILE and the like leave the listener readable: wait a poll
+            # interval rather than spin on it.
+            if e != EAGAIN: backOff = true
+            break
+      if backOff:
+        discard cPoll(nil, 0, cint(AcceptPollMs))
+
 proc acceptLoop(listenFd: cint; extraIdx: int) {.passive.} =
-  ## Accept on one listening fd and spawn `handleConn` per connection;
-  ## `extraIdx` is -1 for the main listener. A listener on "" has two fds,
-  ## each with its own loop and the same `extraIdx`.
+  ## Accept on one listening fd through the ring and admit each connection;
+  ## `extraIdx` is -1 for the main listener. Windows only: POSIX accepts on
+  ## `serve`'s thread (`acceptUntilStop`).
   while true:
     let fd = waitAccept(listenFd)
-    if fd >= 0:
-      # Before any refusal: a readiness backend's ring transfers need an
-      # O_NONBLOCK fd, and the 503 below writes through the ring.
-      setNonBlocking(fd.cint)
-      when defined(windows):
-        # The ring's accepted socket is whatever AcceptEx made it: make it ours
-        # alone, so a child process this one spawns never holds the connection.
-        if not setNoInherit(fd.cint):
-          log(warn, "refusing connection: cannot make the accepted socket non-inheritable")
-          discard close(fd.cint)
-          continue
-      if not fdTracked(fd.cint):
-        # connreg's deadline table is indexed by fdSlot(fd), so an fd whose slot
-        # is at or past MaxFds cannot be tracked. Refuse it; this caps concurrent
-        # connections. (A Winsock handle indexes by fd shr 2, see connreg.)
-        when defined(windows):
-          log(warn, "refusing handle " & $fd.int & " (slot " & $fdSlot(fd.cint) &
-              " >= MaxFds " & $MaxFds & ", at connection cap)")
-        else:
-          log(warn, "refusing fd " & $fd.int & " >= MaxFds " & $MaxFds & " (at connection cap)")
-        discard close(fd.cint)
-      elif serverConfigView()[].maxInflightBytes > 0 and
-           inflightBytes() >= serverConfigView()[].maxInflightBytes:
-        # The aggregate cap: per-connection caps bound one connection, this
-        # bounds all of them. Bytes already buffered by live connections
-        # outgrow the budget; new ones are refused, not queued.
-        log(warn, "refusing connection: " & $serverConfigView()[].maxInflightBytes &
-            " bytes already buffered across connections")
-        when defined(hashiTls):
-          # No session yet to carry a 503: a TLS client is closed unanswered.
-          if not tlsOn():
-            discard writeAll(fd.cint, serialize(newResponse(503), closing = true))
-        else:
-          discard writeAll(fd.cint, serialize(newResponse(503), closing = true))
-        discard close(fd.cint)
-      else:
-        if serverConfigView()[].tcpNoDelay: net.setNoDelay(fd.cint)  # std/ioring has one too
-        setKeepalive(fd.cint, serverConfigView()[].keepaliveIdleSec, serverConfigView()[].keepaliveIntvlSec,
-                     serverConfigView()[].keepaliveCnt, serverConfigView()[].userTimeoutMs)
-        spawnTask handleConn(fd.cint, extraIdx)
+    if fd >= 0: admitConn(fd.cint, extraIdx)
 
 proc reaperLoop() {.passive.} =
   ## Periodic sweep that shuts down connections stalled past their armed
@@ -959,24 +1008,32 @@ proc serve*(port: uint16; config = serverConfig(); bindAddr = "";
   initLoop()
   let mainFds = listenOrQuit(port, bindAddr, "")
   var allFds: seq[cint] = @[]
-  for i in 0 ..< mainFds.len: allFds.add mainFds[i]
-  if onBound != nil: onBound(boundPort(mainFds[0]))
+  var allIdx: seq[int] = @[]
   for i in 0 ..< mainFds.len:
-    let fd = mainFds[i]
-    spawnTask acceptLoop(fd, -1)
+    allFds.add mainFds[i]
+    allIdx.add -1
+  if onBound != nil: onBound(boundPort(mainFds[0]))
   let extras = view(gExtra)
   for e in 0 ..< extras[].len:
     let extraFds = listenOrQuit(extras[][e].port, extras[][e].bindAddr, " (ws-only)")
     for i in 0 ..< extraFds.len:
-      let fd = extraFds[i]
-      allFds.add fd
-      spawnTask acceptLoop(fd, e)
+      allFds.add extraFds[i]
+      allIdx.add e
+  when not defined(posix):
+    for i in 0 ..< allFds.len:
+      let fd = allFds[i]
+      let idx = allIdx[i]
+      spawnTask acceptLoop(fd, idx)
   if hasBootTask(): spawnTask bootRunner()
   if serverConfigView()[].idleTimeoutMs > 0 or serverConfigView()[].wsIdleTimeoutMs > 0:
     log(info, "hashi http: idle reaper on (idle=" & $serverConfigView()[].idleTimeoutMs &
               "ms, ws idle=" & $serverConfigView()[].wsIdleTimeoutMs & "ms)")
     spawnTask reaperLoop()
-  runLoop()
+  when defined(posix):
+    acceptUntilStop(allFds, allIdx)
+    finishLoop()
+  else:
+    runLoop()
   # Only `stopServe` gets here. Shut the listeners down before closing: an
   # io_uring accept still pending holds the file, and a bare close would leave
   # the socket in LISTEN.

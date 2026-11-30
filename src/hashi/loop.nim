@@ -77,6 +77,17 @@ proc stopLoop*() =
 const StopPollMs = 10
   ## How often `runLoop` looks at the stop flag.
 
+proc loopStopRequested*(): bool =
+  ## Whether `stopLoop` has been called, for a thread that waits in a loop of
+  ## its own instead of `runLoop` (as `serve` does on POSIX, to accept).
+  atomicLoad(gStopLoop)
+
+proc finishLoop*() =
+  ## What `runLoop` does after the stop: shut the pool down and clear the
+  ## flag. Call it once, on the thread that waited.
+  shutdownPool()
+  atomicStore(gStopLoop, false)
+
 proc runLoop*() =
   ## Wait on the calling thread until `stopLoop` is called, then shut the
   ## pool down here. `serve` calls this. The pool's workers run every task:
@@ -85,17 +96,31 @@ proc runLoop*() =
   ## It returns within about `StopPollMs` of the stop, sooner when a signal
   ## interrupts the wait. To run tasks on a thread of your own, call
   ## `workTurn` in a loop instead.
-  while not atomicLoad(gStopLoop):
+  while not loopStopRequested():
     when defined(posix):
       discard usleepMicroseconds(cuint(StopPollMs * 1000))
     else:
       sleep(StopPollMs)
-  shutdownPool()
-  atomicStore(gStopLoop, false)
+  finishLoop()
 
 template spawnTask*(call: untyped) =
   ## Start the passive proc call `call` on the pool and return at once.
   submit(delay(call))
+
+var gSpreadNext: int   ## accessed atomically; see `spreadHint`
+
+proc spreadHint*(): int =
+  ## The next worker queue in turn, for `spawnTaskSpread`.
+  result = atomicFetchAdd(gSpreadNext, 1, moRelaxed) and 0x7FFF_FFFF
+
+template spawnTaskSpread*(call: untyped) =
+  ## Start `call` on the next worker's queue in turn, rather than the calling
+  ## worker's. A task a worker spawns otherwise lands on its own queue, and
+  ## the worker claims up to `BulkSize` of them at once and runs them one
+  ## after another, so a burst of them waits behind any one that blocks.
+  ## `acceptLoop` uses it for each connection: a handler that blocks then
+  ## holds up only the connections on its own worker.
+  submit(delay(call), spreadHint())
 
 proc sleepMs*(ms: int) {.passive.} =
   ## Suspend the calling passive proc for `ms` milliseconds. To run something
