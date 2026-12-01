@@ -8,6 +8,16 @@ notes.
 
 ## [Unreleased]
 
+### Added
+
+- `addAsyncBeforeMiddleware` registers a pre-dispatch middleware that may
+  suspend. `addBeforeMiddleware` takes a synchronous proc, so a check that
+  waits on I/O, such as a session lookup in a database, blocked its worker
+  for as long as it waited. A passive middleware suspends instead and the
+  worker serves other requests meanwhile. The passive chain runs after the
+  synchronous one and gates the same requests: routes, passive handlers,
+  streams and WebSocket upgrades on the main listener.
+
 ### Changed
 
 - CI is pinned to Nimony `51aa83ad`, was `d5b04a3e`. hashi's source needed

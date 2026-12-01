@@ -98,7 +98,8 @@ proc addBeforeMiddleware*(m: BeforeMiddleware) =
   ## Append a pre-dispatch middleware. See `hashi/http/router`. The chain
   ## runs for routes, SSE requests and WebSocket upgrades on the main
   ## listener, where a claim refuses the upgrade; it does not run on
-  ## `addWsListener` listeners.
+  ## `addWsListener` listeners. A middleware that has to wait on I/O belongs
+  ## in `addAsyncBeforeMiddleware`.
   addBefore(edit(appRouter)[], m)
 
 proc addAfterMiddleware*(m: AfterMiddleware) =
@@ -134,6 +135,25 @@ proc hasAsyncHandler*(): bool =
 proc asyncHandlerCount*(): int =
   ## Number of registered passive handlers.
   result = view(gAsync)[].len
+
+type AsyncBeforeMiddleware* = proc (req: Request): Opt[Response] {.passive.}
+  ## A pre-dispatch middleware that may suspend, e.g. on a session lookup
+  ## that waits for a database. As for `BeforeMiddleware`, `some(resp)`
+  ## claims the request and `none` passes it on.
+
+var gAsyncBefore: Frozen[seq[AsyncBeforeMiddleware]]
+
+proc addAsyncBeforeMiddleware*(m: AsyncBeforeMiddleware) =
+  ## Append a passive pre-dispatch middleware. The passive chain runs in
+  ## registration order after the whole `addBeforeMiddleware` chain has
+  ## passed the request, so a synchronous check (an origin or rate limit)
+  ## refuses a request before anything waits for it. Its coverage is as for
+  ## `addBeforeMiddleware`. Call before `serve`.
+  edit(gAsyncBefore)[].add m
+
+proc asyncBeforeMiddlewareCount*(): int =
+  ## Number of registered passive pre-dispatch middleware.
+  result = view(gAsyncBefore)[].len
 
 type BootTask* = proc () {.passive.}
   ## A one-shot `.passive` task run on the reactor once the listener is up,
@@ -462,11 +482,23 @@ proc echoHandler(ws: WsConn) {.passive.} =
     elif not wsSend(ws, m.data, m.kind == wmBinary):
       running = false
 
+proc gate(req: Request): Opt[Response] {.passive.} =
+  ## The pre-dispatch middleware: the synchronous chain, then the passive
+  ## one. The first claim is returned and ends both.
+  result = runBefore(routerView()[], req)
+  if result.isSome: return
+  let chain = view(gAsyncBefore)
+  var i = 0
+  while i < chain[].len:
+    let a = chain[][i](req)
+    if a.isSome: return a
+    inc i
+
 proc dispatchAsync(req: Request): Response {.passive.} =
   ## The passive request pipeline: pre-dispatch middleware, then the registered
   ## passive handlers in order, then synchronous route dispatch if none claimed
   ## the request, then post-dispatch middleware. Mirrors `router.dispatchFull`.
-  let sc = runBefore(routerView()[], req)
+  let sc = gate(req)
   if sc.isSome:
     return runAfter(routerView()[], req, sc.get(default(Response)))
   let chain = view(gAsync)
@@ -494,7 +526,7 @@ proc upgradeToWs(c: Conn; req: Request; ip: string; extraIdx: int) {.passive.} =
     accessLog(ip, 403, req.httpMethod, req.target, int((getMonoTime() - t0).inMicroseconds))
     return
   if extraIdx < 0:
-    let sc = runBefore(routerView()[], req)
+    let sc = gate(req)
     if sc.isSome:
       let resp = runAfter(routerView()[], req, sc.get(default(Response)))
       # A claim lingers only when the client sent more than the upgrade
@@ -576,7 +608,7 @@ proc respond(c: Conn; req: Request; ip: string; closing: bool): bool {.passive.}
   ## `req.startNanos` for the access log. `closing` is whether the connection ends after it.
   ## False when the peer is gone.
   var resp = default(Response)
-  if hasAsyncHandler():
+  if hasAsyncHandler() or asyncBeforeMiddlewareCount() > 0:
     resp = dispatchAsync(req)
   else:
     resp = route(routerView()[], c.req)
@@ -610,7 +642,7 @@ proc serveStream(c: Conn; req: Request; ip: string; need: int; raw: bool) {.pass
   ## request's `need` bytes. Otherwise the handler owns the connection until
   ## it returns.
   let t0 = getMonoTime()
-  let sc = runBefore(routerView()[], req)
+  let sc = gate(req)
   if sc.isSome:
     let resp = runAfter(routerView()[], req, sc.get(default(Response)))
     if sendAll(c, serialize(resp, req.httpMethod, closing = true)) and

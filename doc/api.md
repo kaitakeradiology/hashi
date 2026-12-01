@@ -127,9 +127,16 @@ upgrades on the main listener, not on `addWsListener` listeners.
 `addAfterMiddleware` sees every response, including errors, and is the
 place for security headers. Middleware must not raise.
 
+`addAsyncBeforeMiddleware` appends a
+`proc(req: Request): Opt[Response] {.passive.}` to a second before-chain,
+for a check that has to wait: a session lookup in a database, a call to
+another service. While it is suspended its worker serves other requests.
+The passive chain runs after the synchronous one has passed the request,
+and covers the same requests.
+
 **Passive handlers.** `addAsyncHandler` appends a
 `proc(req: Request): Opt[Response] {.passive.}` that may suspend on
-outbound I/O. The chain runs after the before-middleware and before the
+outbound I/O. The chain runs after both before-chains and before the
 routes; the first handler to return `some` claims the request.
 `setBootTask` registers one `.passive` task to run once the listener is
 up, for startup work that needs the reactor.
