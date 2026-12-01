@@ -14,7 +14,7 @@ on:
   workflow_call:
 
 env:
-  NIMONY_REF: d5b04a3e6a2e7fda9e2918320b08dc53118192f5
+  NIMONY_REF: 51aa83adefe425639acf8b709a8cc2be6c9f9daa
   NIM_VERSION: '2.2.10'
 
 jobs:

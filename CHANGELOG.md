@@ -8,6 +8,13 @@ notes.
 
 ## [Unreleased]
 
+### Changed
+
+- CI is pinned to Nimony `51aa83ad`, was `d5b04a3e`. hashi's source needed
+  no change. Nimony now rejects an unused local (nim-lang/nimony#3276), so
+  an application built with it may need unused `let`, `var` and `const`
+  declarations removed.
+
 ## [0.2.3] - 2026-12-01
 
 ### Fixed
