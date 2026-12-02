@@ -136,10 +136,12 @@ proc asyncHandlerCount*(): int =
   ## Number of registered passive handlers.
   result = view(gAsync)[].len
 
-type AsyncBeforeMiddleware* = proc (req: Request): Opt[Response] {.passive.}
+type AsyncBeforeMiddleware* = proc (req: var Request): Opt[Response] {.passive.}
   ## A pre-dispatch middleware that may suspend, e.g. on a session lookup
   ## that waits for a database. As for `BeforeMiddleware`, `some(resp)`
-  ## claims the request and `none` passes it on.
+  ## claims the request and `none` passes it on. It may attach what it
+  ## resolved to the request with `setAttr`, for the middleware and the
+  ## handler that follow.
 
 var gAsyncBefore: Frozen[seq[AsyncBeforeMiddleware]]
 
@@ -482,7 +484,7 @@ proc echoHandler(ws: WsConn) {.passive.} =
     elif not wsSend(ws, m.data, m.kind == wmBinary):
       running = false
 
-proc gate(req: Request): Opt[Response] {.passive.} =
+proc gate(req: var Request): Opt[Response] {.passive.} =
   ## The pre-dispatch middleware: the synchronous chain, then the passive
   ## one. The first claim is returned and ends both.
   result = runBefore(routerView()[], req)
@@ -494,7 +496,7 @@ proc gate(req: Request): Opt[Response] {.passive.} =
     if a.isSome: return a
     inc i
 
-proc dispatchAsync(req: Request): Response {.passive.} =
+proc dispatchAsync(req: var Request): Response {.passive.} =
   ## The passive request pipeline: pre-dispatch middleware, then the registered
   ## passive handlers in order, then synchronous route dispatch if none claimed
   ## the request, then post-dispatch middleware. Mirrors `router.dispatchFull`.
@@ -526,7 +528,7 @@ proc upgradeToWs(c: Conn; req: Request; ip: string; extraIdx: int) {.passive.} =
     accessLog(ip, 403, req.httpMethod, req.target, int((getMonoTime() - t0).inMicroseconds))
     return
   if extraIdx < 0:
-    let sc = gate(req)
+    let sc = gate(c.req)
     if sc.isSome:
       let resp = runAfter(routerView()[], req, sc.get(default(Response)))
       # A claim lingers only when the client sent more than the upgrade
@@ -609,7 +611,7 @@ proc respond(c: Conn; req: Request; ip: string; closing: bool): bool {.passive.}
   ## False when the peer is gone.
   var resp = default(Response)
   if hasAsyncHandler() or asyncBeforeMiddlewareCount() > 0:
-    resp = dispatchAsync(req)
+    resp = dispatchAsync(c.req)
   else:
     resp = route(routerView()[], c.req)
   var rest = ""
@@ -642,7 +644,7 @@ proc serveStream(c: Conn; req: Request; ip: string; need: int; raw: bool) {.pass
   ## request's `need` bytes. Otherwise the handler owns the connection until
   ## it returns.
   let t0 = getMonoTime()
-  let sc = gate(req)
+  let sc = gate(c.req)
   if sc.isSome:
     let resp = runAfter(routerView()[], req, sc.get(default(Response)))
     if sendAll(c, serialize(resp, req.httpMethod, closing = true)) and
@@ -652,7 +654,7 @@ proc serveStream(c: Conn; req: Request; ip: string; need: int; raw: bool) {.pass
   else:
     # Logged as 200 at handoff: a stream has no single end status.
     accessLog(ip, 200, req.httpMethod, req.target, int((getMonoTime() - t0).inMicroseconds))
-    handOver(c, req, raw)
+    handOver(c, c.req, raw)   # with what the middleware attached
 
 const LingerReadBudget = 65536
   ## Most bytes a lingering connection discards per wake before it polls

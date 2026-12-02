@@ -116,7 +116,7 @@ Routing, `path` and checks on `req.target` therefore all see the same
 segments. See `canonicalTarget`.
 
 **Request** exposes `path` (percent-decoded), `query`, `queryParams`,
-`queryParam`, `header`, `headers`, `hasHeader`, `pathParam`, `body`
+`queryParam`, `header`, `headers`, `hasHeader`, `pathParam`, `attr`, `body`
 (decoded, whether Content-Length or chunked), `remoteAddress` and
 `startNanos` (monotonic request start, for latency in after-middleware).
 
@@ -128,11 +128,20 @@ upgrades on the main listener, not on `addWsListener` listeners.
 place for security headers. Middleware must not raise.
 
 `addAsyncBeforeMiddleware` appends a
-`proc(req: Request): Opt[Response] {.passive.}` to a second before-chain,
-for a check that has to wait: a session lookup in a database, a call to
-another service. While it is suspended its worker serves other requests.
-The passive chain runs after the synchronous one has passed the request,
-and covers the same requests.
+`proc(req: var Request): Opt[Response] {.passive.}` to a second
+before-chain, for a check that has to wait: a session lookup in a
+database, a call to another service. While it is suspended its worker
+serves other requests. The passive chain runs after the synchronous one
+has passed the request, and covers the same requests.
+
+**Request attributes.** A passive before-middleware hands what it resolved
+to the rest of the request with `setAttr(req, name, value)`; later
+middleware, the handler and the after-middleware read it with
+`attr(req, name)` and `hasAttr`. An attribute belongs to its request, so it
+is correct after a suspension and on whichever worker the handler runs,
+which a thread variable is not. Attributes are never filled from the
+client's headers. A WebSocket handler is given the connection, not the
+request, and does not see them.
 
 **Passive handlers.** `addAsyncHandler` appends a
 `proc(req: Request): Opt[Response] {.passive.}` that may suspend on

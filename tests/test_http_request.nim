@@ -207,11 +207,30 @@ block:
   r.pathParams = @[PathParam(key: "id", val: "7")]
   r.remoteAddress = "10.0.0.1"
   r.startNanos = 5
+  setAttr(r, "user", "u1")
   clear(r)
   check r.httpMethod == "" and r.target == "" and r.version == default(HttpVersion) and
         r.headers.len == 0 and r.headBytes == 0 and r.body == "" and
-        r.pathParams.len == 0 and r.remoteAddress == "" and r.startNanos == 0,
+        r.pathParams.len == 0 and r.remoteAddress == "" and r.startNanos == 0 and
+        r.attrs.len == 0,
     "clear leaves every field at its default"
+
+# ── attributes: what middleware attaches to a request ──
+section "request attributes"
+
+block:
+  var r = default(Request)
+  check attr(r, "user") == "" and not hasAttr(r, "user"), "an attribute that was never set reads as empty"
+  setAttr(r, "user", "u1")
+  setAttr(r, "roles", "")
+  check attr(r, "user") == "u1" and hasAttr(r, "user"), "a set attribute reads back"
+  check attr(r, "roles") == "" and hasAttr(r, "roles"), "one set to the empty string is present"
+  setAttr(r, "user", "u2")
+  check attr(r, "user") == "u2" and r.attrs.len == 2, "setting a name again replaces its value"
+  check not hasAttr(r, "User"), "names are case-sensitive"
+  check parseRequestHead("GET / HTTP/1.1\r\nHost: h\r\nuser: forged\r\n\r\n", r) == psOk and
+        attr(r, "user") == "u2" and header(r, "user") == "forged",
+    "a header of the same name is not an attribute"
 
 block:
   var r = default(Request)

@@ -1,7 +1,8 @@
 ## A passive before-middleware (`addAsyncBeforeMiddleware`) on the real
 ## server: it may suspend, it gates a route, a passive handler, a stream and
 ## a WebSocket upgrade, and while it is suspended its worker serves other
-## requests. The boot task is the client.
+## requests. What it sets with `setAttr` reaches the handler of that request
+## and no other. The boot task is the client.
 
 import std/[syncio, strutils, atomics, rawthreads, opt, monotimes, times]
 import hashi
@@ -57,35 +58,38 @@ proc syncGate(req: Request): Opt[Response] {.nimcall.} =
   result = none[Response]()
   if contains(path(req), "refused"): result = some(newResponse(401, "sync"))
 
-proc asyncGate(req: Request): Opt[Response] {.passive.} =
+proc asyncGate(req: var Request): Opt[Response] {.passive.} =
   ## Suspends for `PauseMs` on a path containing `slow`, then denies one
-  ## containing `deny`.
+  ## containing `deny`. Marks a path containing `mark` with the attribute
+  ## `who`, set to the path.
   discard atomicFetchAdd(gAsyncRuns, 1, moAcquireRelease)
   let p = path(req)
   if contains(p, "slow"): sleepMs(PauseMs)
+  if contains(p, "mark"): setAttr(req, "who", p)
   result = none[Response]()
   if contains(p, "deny"): result = some(newResponse(403, "async"))
 
-proc secondGate(req: Request): Opt[Response] {.passive.} =
+proc secondGate(req: var Request): Opt[Response] {.passive.} =
   result = none[Response]()
-  if contains(path(req), "second"): result = some(newResponse(409, "second"))
+  if contains(path(req), "second"): result = some(newResponse(409, "second by " & attr(req, "who")))
 
 proc stamp(req: Request; resp: Response): Response {.nimcall.} =
   result = resp
   result.headers.add Header(name: "X-After", value: "1")
+  if hasAttr(req, "who"): result.headers.add Header(name: "X-Who", value: attr(req, "who"))
 
 proc routeHandler(req: Request): Response {.nimcall, raises.} =
-  newResponse(200, "route")
+  newResponse(200, "route" & attr(req, "who"))
 
 proc claims(req: Request): Opt[Response] {.passive.} =
   result = none[Response]()
-  if startsWith(path(req), "/a/"): result = some(newResponse(200, "passive"))
+  if startsWith(path(req), "/a/"): result = some(newResponse(200, "passive" & attr(req, "who")))
 
 proc isStream(req: Request): bool {.nimcall.} =
   startsWith(path(req), "/s/")
 
 proc onStream(req: Request; s: Stream) {.passive.} =
-  discard streamWrite(s, StreamHead & "stream")
+  discard streamWrite(s, StreamHead & "stream" & attr(req, "who"))
 
 proc onWs(ws: WsConn) {.passive.} =
   if wsSend(ws, "hi"): discard wsClose(ws)
@@ -187,6 +191,34 @@ proc clientTask() {.passive.} =
     let no = upgrade(port, "/ws/slow-deny")
     check startsWith(no, "HTTP/1.1 403") and contains(no, "Connection: close"),
           "and refused, with the connection closed, when it claims"
+
+  section "request attributes"
+  block:
+    let got = fetch(port, "/r/slow-mark")
+    check endsWith(got, "route/r/slow-mark"), "an attribute the middleware sets reaches the route handler"
+    check contains(got, "X-Who: /r/slow-mark"), "and the after-middleware"
+    check endsWith(fetch(port, "/r/mark-second"), "second by /r/mark-second"), "and the next passive middleware"
+    check endsWith(fetch(port, "/a/mark"), "passive/a/mark"), "and a passive handler"
+    check endsWith(fetch(port, "/s/mark"), "stream/s/mark"), "and a stream handler"
+  block:
+    # Two requests on one connection: the second sets nothing.
+    let fd = connectTo(port)
+    discard writeAll(fd, "GET /r/mark HTTP/1.1\r\nHost: localhost\r\n\r\n" &
+                         "GET /r/plain HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+    let got = readToEnd(fd)
+    discard close(fd)
+    check contains(got, "route/r/mark") and endsWith(got, "route"),
+          "the next request on the connection does not inherit it"
+  block:
+    # Many requests suspended at once, each marked with its own path.
+    const Marked = 64
+    var fds: seq[cint] = @[]
+    for i in 0 ..< Marked: fds.add send(port, "/r/slow-mark/" & $i)
+    var own = 0
+    for i in 0 ..< Marked:
+      if endsWith(readToEnd(fds[i]), "route/r/slow-mark/" & $i): own = own + 1
+      discard close(fds[i])
+    check own == Marked, "of " & $Marked & " requests suspended together, each handler sees its own (" & $own & ")"
 
   section "a suspended middleware does not hold its worker"
   block:

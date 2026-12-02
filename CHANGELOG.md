@@ -17,6 +17,11 @@ notes.
   worker serves other requests meanwhile. The passive chain runs after the
   synchronous one and gates the same requests: routes, passive handlers,
   streams and WebSocket upgrades on the main listener.
+- Request attributes: `setAttr`, `attr` and `hasAttr`. A passive
+  before-middleware takes the request as `var` and attaches what it
+  resolved, such as the signed-in user; the middleware and handler that
+  follow read it from the request. A thread variable cannot carry this
+  once a request may resume on another worker.
 
 ### Changed
 

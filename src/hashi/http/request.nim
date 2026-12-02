@@ -64,6 +64,8 @@ type
                              ## so it survives a `.passive` suspension via the CPS
                              ## continuation: after-middleware can measure latency
                              ## without a threadvar a concurrent request would clobber.
+    attrs*: seq[Header]      ## What the application attached to this request with
+                             ## `setAttr`. Never filled from what the client sent.
 
   BodyKind* = enum
     bkNone        ## No body (no Content-Length, no Transfer-Encoding).
@@ -473,6 +475,30 @@ proc header*(req: Request; name: string): string =
   result = ""
   for h in req.headers:
     if eqIgnoreCase(h.name, name): return h.value
+
+proc setAttr*(req: var Request; name, value: string) =
+  ## Attach `value` to this request under `name`, replacing what `name`
+  ## held. For a passive before-middleware to hand what it resolved (the
+  ## signed-in user, a tenant) to the middleware and handler that follow.
+  ## The attribute lives as long as the request: every handler of this
+  ## request sees it, whichever worker runs it, and no other request does.
+  for a in mitems(req.attrs):
+    if a.name == name:
+      a.value = value
+      return
+  req.attrs.add Header(name: name, value: value)
+
+proc attr*(req: Request; name: string): string =
+  ## The attribute `name` (case-sensitive), or "" when it was not set.
+  result = ""
+  for a in req.attrs:
+    if a.name == name: return a.value
+
+proc hasAttr*(req: Request; name: string): bool =
+  ## Whether the attribute `name` was set, to any value.
+  result = false
+  for a in req.attrs:
+    if a.name == name: return true
 
 proc headers*(req: Request; name: string): seq[string] =
   ## All header values for `name` (case-insensitive), in received order.
