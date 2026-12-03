@@ -23,6 +23,7 @@ block: check d.headTimeoutMs == 30_000, "a header section has 30 s to arrive by 
 block: check d.keepaliveIdleSec > 0 and d.keepaliveIntvlSec > 0 and d.keepaliveCnt > 0,
       "kernel dead-peer detection on by default"
 block: check d.maxInflightBytes > 0, "aggregate buffered-byte budget on by default"
+block: check d.maxConnections == 0, "the connection limit follows RLIMIT_NOFILE by default"
 block: check d.userTimeoutMs == 60_000, "TCP_USER_TIMEOUT 60 s by default"
 block: check d.wsPingIntervalMs == 20_000, "WebSocket pings every 20 s of inbound silence"
 block: check d.wsIdleTimeoutMs == 60_000, "WebSocket idle close after 60 s of inbound silence"
@@ -39,6 +40,10 @@ block:
   check validateServerConfig(c) == "", "headTimeoutMs 0 (off) is valid"
   c.headTimeoutMs = -1
   check validateServerConfig(c).len > 0, "a negative headTimeoutMs is refused"
+block:
+  var c = defaultServerConfig()
+  c.maxConnections = -1
+  check validateServerConfig(c).len > 0, "a negative maxConnections is refused"
 block:
   var c = defaultServerConfig()
   c.wsPingIntervalMs = 0

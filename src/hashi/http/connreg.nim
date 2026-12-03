@@ -1,5 +1,15 @@
-## Per-fd deadline registry for the idle-connection reaper, and the
-## process-wide count of buffered-but-unconsumed bytes the acceptor gates on.
+## Per-fd deadline registry for the idle-connection reaper, the count of
+## open connections and its limit, and the process-wide count of
+## buffered-but-unconsumed bytes the acceptor gates on.
+##
+## The acceptor counts every connection it admits (`connOpened`,
+## `connClosed`) and holds the count at `connectionLimit`. At the limit it
+## makes room by ending early the connections nearest their deadline
+## (`evictSoonest`): those are waiting on a read, between requests or part
+## way through a header section, and the reaper would end them next. A
+## connection whose handler is running, or one that is a WebSocket, has no
+## deadline armed and is never taken. Only when nothing is waiting is a new
+## connection refused.
 ##
 ## The connection driver arms a deadline on an fd immediately before it blocks
 ## on a read and disarms it the instant the read returns, so a connection is
@@ -48,15 +58,17 @@
 
 import std/atomics
 
-const MaxFds* = 8192
-  ## Bound on the SLOTS this registry can track: `gDeadline` below is a flat
-  ## slot-indexed array, so an fd whose slot (see `fdSlot`) is at or past this
-  ## cannot be armed and the acceptor refuses it (see `hashi/http/server`).
-  ## Raising it costs 8 bytes of BSS per slot, and `reapExpired` sweeps every
-  ## one; it should stay at or above the process's `RLIMIT_NOFILE`, since that is
-  ## what actually bounds the fds this registry can be handed. On Windows a slot
-  ## covers four handle values (see `fdSlot`), so the same 8192 slots reach
-  ## handle values up to 32764.
+const MinFdSlots* = 8192
+  ## The slots the deadline table has before `sizeFdTable` is called, and the
+  ## fewest it is ever given. On Windows a slot covers four handle values
+  ## (see `fdSlot`), so 8192 slots reach handle values up to 32764.
+
+const MaxFdSlots* = 1 shl 21
+  ## The most slots `sizeFdTable` gives the table: 8 bytes each, 16 MiB of
+  ## address space at this size, of which only the slots used are ever
+  ## touched.
+
+proc cCalloc(n, size: csize_t): pointer {.importc: "calloc", header: "<stdlib.h>".}
 
 when defined(windows):
   from hashi/winsock import shutdownSocket, SHUT_RDWR
@@ -67,11 +79,11 @@ else:
   const SHUT_RDWR = 2.cint
 
 proc fdSlot*(fd: cint): int {.inline.} =
-  ## The `gDeadline` slot of `fd`, or -1 for a negative fd. A POSIX fd is its own
-  ## index. A Winsock `SOCKET` is a kernel handle: a multiple of four whose value
-  ## runs far past the count of live sockets, so it is indexed by `fd shr 2`
-  ## (handles 4, 8, 12... take slots 1, 2, 3...) rather than raising `MaxFds`.
-  ## Slot 0 is never a live socket's. A slot at or past `MaxFds` is untracked.
+  ## The deadline-table slot of `fd`, or -1 for a negative fd. A POSIX fd is its
+  ## own index. A Winsock `SOCKET` is a kernel handle: a multiple of four whose
+  ## value runs far past the count of live sockets, so it is indexed by
+  ## `fd shr 2` (handles 4, 8, 12... take slots 1, 2, 3...). Slot 0 is never a
+  ## live socket's. A slot at or past `fdSlots` is untracked.
   if fd < 0.cint: return -1
   when defined(windows): result = fd.int shr 2
   else: result = fd.int
@@ -81,12 +93,52 @@ proc slotFd(slot: int): cint {.inline.} =
   when defined(windows): cint(slot shl 2)
   else: cint(slot)
 
-proc fdTracked*(fd: cint): bool {.inline.} =
-  ## Whether `fd` has a deadline slot: not negative, and under `MaxFds` slots.
-  let sl = fdSlot(fd)
-  sl >= 0 and sl < MaxFds
+var gFirstTable: array[MinFdSlots, int64]
+  ## The table until `sizeFdTable` gives it more slots.
+var gTable: int                       ## Address of a table from `sizeFdTable`; 0 = `gFirstTable`.
+var gSlots: int = MinFdSlots          ## Slots in the table in use.
+var gHighSlot: int                    ## One past the highest slot ever armed: where sweeps stop.
+var gConns: int64                     ## Connections open now, for `connectionsNow`.
+var gConnLimit: int64 = MinFdSlots    ## Most connections open at once; see `setConnectionLimit`.
+var gEvicted: int64                   ## Connections ended to make room, for `evictedTotal`.
+var gRefused: int64                   ## Connections refused at the limit, for `refusedTotal`.
 
-var gDeadline: array[MaxFds, int64]   ## 0 = not watched; else the deadline in monotonic ticks.
+proc fdSlots*(): int {.inline.} =
+  ## How many slots the deadline table has: an fd whose slot (see `fdSlot`)
+  ## is at or past this cannot be armed, and the acceptor refuses it.
+  atomicLoad(gSlots)
+
+proc table(): ptr UncheckedArray[int64] {.inline.} =
+  ## The deadline table: 0 = not watched, else the deadline in monotonic ticks.
+  let a = atomicLoad(gTable)
+  if a != 0:
+    result = cast[ptr UncheckedArray[int64]](a)
+  else:
+    {.cast(assumeSync).}:   # only the address; every slot is read and written atomically
+      result = cast[ptr UncheckedArray[int64]](addr gFirstTable[0])
+
+proc sizeFdTable*(slots: int) =
+  ## Give the deadline table `slots` slots, held between `MinFdSlots` and
+  ## `MaxFdSlots`, so that every fd the process may be handed has one: on
+  ## POSIX an fd is below the soft `RLIMIT_NOFILE`, which is what `serve`
+  ## passes. Call before any connection exists; it only ever grows the
+  ## table, and a failed allocation leaves it as it was.
+  let want = min(max(slots, MinFdSlots), MaxFdSlots)
+  if want > atomicLoad(gSlots):
+    let p = cCalloc(csize_t(want), csize_t(sizeof(int64)))
+    if p != nil:
+      atomicStore(gTable, cast[int](p))
+      atomicStore(gSlots, want)
+
+proc fdTracked*(fd: cint): bool {.inline.} =
+  ## Whether `fd` has a deadline slot: not negative, and under `fdSlots`.
+  let sl = fdSlot(fd)
+  sl >= 0 and sl < fdSlots()
+
+proc noteSlot(sl: int) {.inline.} =
+  ## Keep `gHighSlot` past every slot that has been armed.
+  var cur = atomicLoad(gHighSlot)
+  while sl >= cur and not atomicCompareExchange(gHighSlot, cur, sl + 1): discard
 var gReapCount: int64                 ## Total connections reaped, for `reapedTotal`.
 var gReapWonCount: int64              ## Reads discarded because the reaper claimed first.
 var gWsIdleCloseCount: int64          ## WebSocket idle closes, for `wsIdleClosedTotal`.
@@ -94,7 +146,7 @@ var gHeadTimeoutCount: int64          ## Header sections that ran out of time, f
 var gInflight: int64                  ## Bytes buffered across connections, not yet consumed.
 var gLingering: int64                 ## Connections lingering now, for `lingeringNow`.
 var gLingerClosed: int64              ## Lingering closes finished, for `lingerClosedTotal`.
-var gLingerCap: int64 = MaxFds div 4  ## Most connections lingering at once; see `setLingerCap`.
+var gLingerCap: int64 = MinFdSlots div 4  ## Most connections lingering at once; see `setLingerCap`.
 
 proc addInflight*(n: int) =
   ## Count `n` bytes read into a connection buffer.
@@ -115,19 +167,21 @@ proc inflightBytes*(): int64 =
 proc setDeadline*(fd: cint; deadlineNanos: int64) =
   ## Arm (deadlineNanos > 0) or disarm (0) the reap deadline for `fd`.
   if fdTracked(fd):
-    atomicStore(gDeadline[fdSlot(fd)], deadlineNanos)
+    let sl = fdSlot(fd)
+    if deadlineNanos != 0'i64: noteSlot(sl)
+    atomicStore(table()[sl], deadlineNanos)
 
 proc deadlineOf*(fd: cint): int64 =
   ## The reap deadline armed for `fd`, or 0 when none is.
   result = 0'i64
   if fdTracked(fd):
-    result = atomicLoad(gDeadline[fdSlot(fd)])
+    result = atomicLoad(table()[fdSlot(fd)])
 
 proc clearConn*(fd: cint) =
   ## Disarm on connection teardown (belt-and-suspenders; the driver also disarms
   ## after each wait returns).
   if fdTracked(fd):
-    atomicStore(gDeadline[fdSlot(fd)], 0'i64)
+    atomicStore(table()[fdSlot(fd)], 0'i64)
 
 proc claimDeadline*(fd: cint; armed: int64): bool =
   ## Take the deadline `armed` off `fd` after a read returned bytes: true when
@@ -138,7 +192,7 @@ proc claimDeadline*(fd: cint; armed: int64): bool =
   result = true
   if fdTracked(fd):
     var expected = armed
-    if not atomicCompareExchange(gDeadline[fdSlot(fd)], expected, 0'i64):
+    if not atomicCompareExchange(table()[fdSlot(fd)], expected, 0'i64):
       discard atomicFetchAdd(gReapWonCount, 1'i64)
       result = false
 
@@ -146,18 +200,127 @@ proc reapExpired*(nowNanos: int64): int =
   ## Sweep the table; `shutdown()` every fd armed past `nowNanos`. Returns the
   ## number reaped this pass. Called on the reactor from the reaper loop.
   result = 0
+  let t = table()
+  let stop = atomicLoad(gHighSlot)
   var sl = 0
-  while sl < MaxFds:
-    let dl = atomicLoad(gDeadline[sl])
+  while sl < stop:
+    let dl = atomicLoad(t[sl])
     if dl != 0'i64 and nowNanos > dl:
       var expected = dl
       # Claim the reap atomically: only shutdown if the slot still holds the
       # exact expired deadline we saw (guards teardown / fd reuse).
-      if atomicCompareExchange(gDeadline[sl], expected, 0'i64):
+      if atomicCompareExchange(t[sl], expected, 0'i64):
         discard shutdownRaw(slotFd(sl), SHUT_RDWR)
         discard atomicFetchAdd(gReapCount, 1'i64)
         result = result + 1
     sl = sl + 1
+
+const EvictBatch* = 8
+  ## The most connections one `evictSoonest` call ends.
+
+proc evictSoonest*(most: int): int =
+  ## End, as the reaper would, up to `most` (at most `EvictBatch`) of the
+  ## connections whose armed deadline is nearest: `shutdown()` each, so its
+  ## parked read returns and its driver closes it. Returns how many. The
+  ## acceptor calls this at the connection limit. A connection waiting on a
+  ## read between requests has had its deadline longest; one receiving a
+  ## body re-arms at every read, so its deadline is the farthest and it is
+  ## the last to be taken.
+  result = 0
+  let want = min(max(most, 0), EvictBatch)
+  if want == 0: return 0
+  let t = table()
+  let stop = atomicLoad(gHighSlot)
+  var slots = default(array[EvictBatch, int])     # the nearest so far, soonest first
+  var deadlines = default(array[EvictBatch, int64])
+  var have = 0
+  var sl = 0
+  while sl < stop:
+    let dl = atomicLoad(t[sl])
+    if dl != 0'i64 and (have < want or dl < deadlines[have - 1]):
+      var at = if have < want: have else: have - 1
+      while at > 0 and deadlines[at - 1] > dl:
+        slots[at] = slots[at - 1]
+        deadlines[at] = deadlines[at - 1]
+        at = at - 1
+      slots[at] = sl
+      deadlines[at] = dl
+      if have < want: have = have + 1
+    sl = sl + 1
+  var i = 0
+  while i < have:
+    var expected = deadlines[i]
+    if atomicCompareExchange(t[slots[i]], expected, 0'i64):
+      discard shutdownRaw(slotFd(slots[i]), SHUT_RDWR)
+      discard atomicFetchAdd(gEvicted, 1'i64)
+      result = result + 1
+    i = i + 1
+
+proc setConnectionLimit*(n: int) =
+  ## Set how many connections may be open at once, at least 1. `serve` sets
+  ## it from `ServerConfig.maxConnections`.
+  atomicStore(gConnLimit, int64(max(n, 1)))
+
+proc connectionLimit*(): int64 =
+  ## How many connections may be open at once.
+  atomicLoad(gConnLimit)
+
+proc connOpened*() =
+  ## Count a connection the acceptor admitted. Pair with `connClosed`.
+  discard atomicFetchAdd(gConns, 1'i64)
+
+proc connClosed*() =
+  ## Stop counting a connection `connOpened` counted.
+  discard atomicFetchSub(gConns, 1'i64)
+
+proc connectionsNow*(): int64 =
+  ## Connections open right now, HTTP and WebSocket, on every listener (for
+  ## app /metrics).
+  atomicLoad(gConns)
+
+var gRoomMade: int64      ## Connections closed for room beyond those already admitted for.
+var gRefusalLogged: int64 ## When a refusal at the limit was last logged, in monotonic ticks.
+
+proc makeRoom*(): bool =
+  ## Whether one more connection may be admitted: the count is under
+  ## `connectionLimit`, or connections waiting on a read were closed to make
+  ## room (`evictSoonest`). One sweep closes a 64th of the limit, at least
+  ## one and at most `EvictBatch`, and the admissions that follow use up
+  ## what it freed before the next sweep. The
+  ## closed connections leave the count as their drivers unwind, so it can
+  ## pass the limit by the few still on their way out. For the acceptor.
+  if connectionsNow() < connectionLimit():
+    atomicStore(gRoomMade, 0'i64)
+    return true
+  if atomicLoad(gRoomMade) > 0'i64:
+    discard atomicFetchSub(gRoomMade, 1'i64)
+    return true
+  # A sweep costs the same whatever it closes, so a large table closes a
+  # few at a time; a small one never gives up more than a 64th of its limit.
+  let n = evictSoonest(int(max(connectionLimit() div 64, 1'i64)))
+  if n > 1: discard atomicFetchAdd(gRoomMade, int64(n - 1))
+  result = n > 0
+
+proc refusalLogDue*(nowNanos: int64): bool =
+  ## Whether to log a refusal at the limit now: true at most once a second.
+  let last = atomicLoad(gRefusalLogged)
+  result = last == 0'i64 or nowNanos - last >= 1_000_000_000'i64
+  if result: atomicStore(gRefusalLogged, nowNanos)
+
+proc evictedTotal*(): int64 =
+  ## Cumulative connections ended before their deadline to make room at
+  ## `connectionLimit`, since boot (for app /metrics).
+  atomicLoad(gEvicted)
+
+proc countRefused*(): int64 =
+  ## Record one connection refused at `connectionLimit`; returns the new total.
+  atomicFetchAdd(gRefused, 1'i64) + 1'i64
+
+proc refusedTotal*(): int64 =
+  ## Cumulative connections closed unserved because `connectionLimit` was
+  ## reached and no connection was waiting on a read, since boot (for app
+  ## /metrics).
+  atomicLoad(gRefused)
 
 proc reapedTotal*(): int64 =
   ## Cumulative connections reaped since boot (for app /metrics).
@@ -193,9 +356,8 @@ proc headTimeoutsTotal*(): int64 =
 
 proc setLingerCap*(n: int) =
   ## Set how many connections may linger at once; 0 or less turns lingering
-  ## off. `serve` sets it to a quarter of the smaller of `MaxFds` and the
-  ## soft `RLIMIT_NOFILE`, so lingering connections cannot take the fds new
-  ## ones need. For tests and tuning; call after `serve` has started to
+  ## off. `serve` sets it to a quarter of `connectionLimit`, so lingering
+  ## connections cannot take the room new ones need. For tests and tuning; call after `serve` has started to
   ## override that.
   atomicStore(gLingerCap, int64(max(n, 0)))
 

@@ -171,6 +171,19 @@ application; a stalled peer on the write side is the kernel's job via
 `validateServerConfig` rejects, and on a trusted-proxy entry
 `trustedProxyFaults` reports.
 
+**Connection limit.** `maxConnections` bounds the connections open at once,
+HTTP and WebSocket, on every listener. The default, 0, is seven eighths of
+the soft `RLIMIT_NOFILE`, which leaves the rest for the application's own
+files and sockets; raise the fd limit to raise it. At the limit a new
+connection is admitted by closing the ones nearest their idle deadline:
+connections waiting on a read between requests, quiet longest first, then
+those part way through a header section. A connection whose handler is
+running is never closed for this, and nor is a WebSocket, so an application
+that accepts WebSockets from clients it has not authenticated should bound
+them itself. Only when no connection is waiting on a read is a new one
+closed unserved, with one log line a second. `connectionsNow`,
+`evictedTotal` and `refusedTotal` (`hashi/http/connreg`) report all three.
+
 **Lingering close.** A 413, 431, 426 or 403 (and a before-middleware
 claim on a WebSocket upgrade or SSE request, when the client has sent
 more than the request) can reach a client that is still sending. Closing
@@ -178,9 +191,9 @@ at once with its bytes unread makes the kernel answer with a reset, which
 can destroy the response before the client reads it. So once the response
 is written the driver shuts down its write side, then reads and discards
 until the client closes, sends nothing for `lingerIdleMs` (1 s by
-default), or `lingerMs` (5 s) has passed. At most a quarter of the smaller
-of `MaxFds` and the soft `RLIMIT_NOFILE` connections linger at once; past
-that a rejected connection closes at once. `lingeringNow` and
+default), or `lingerMs` (5 s) has passed. At most a quarter of the
+connection limit linger at once; past that a rejected connection closes at
+once. `lingeringNow` and
 `lingerClosedTotal` (`hashi/http/connreg`) report them. `lingerMs = 0`
 turns it off. A 400 never lingers. The linger narrows the window; no
 scheme guarantees a 413 reaches a client that reads only after it has

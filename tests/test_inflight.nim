@@ -674,8 +674,8 @@ proc lingerCapHolds() {.passive.} =
   let saved = lingerCap()
   let nofile = openFileLimit()
   check nofile > 0, "RLIMIT_NOFILE is readable (" & $nofile & ")"
-  check saved == int64(min(MaxFds, nofile) div 4),
-        "serve set the cap to a quarter of min(MaxFds, RLIMIT_NOFILE) (" & $saved & ")"
+  check saved == connectionLimit() div 4,
+        "serve set the cap to a quarter of the connection limit (" & $saved & ")"
   setLingerCap(Cap)
   let start = inflightBytes()
   let lstart = lingeringNow()

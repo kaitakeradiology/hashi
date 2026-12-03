@@ -867,6 +867,7 @@ proc handleConn(fd: cint; extraIdx: int) {.passive.} =
       leaveLinger()
   clearConn(fd)
   closeFd(fd)
+  connClosed()
 
 # ── listeners and the loop ──────────────────────────────────────────────
 
@@ -878,6 +879,14 @@ proc refuseBusy(fd: cint) {.passive.} =
       discard writeAll(fd, serialize(newResponse(503), closing = true))
   else:
     discard writeAll(fd, serialize(newResponse(503), closing = true))
+  discard close(fd)
+
+proc refuseFull(fd: cint) =
+  ## Close a connection there is no room for, logging at most once a second.
+  let total = countRefused()
+  if refusalLogDue(getMonoTime().ticks):
+    log(warn, "refusing connections: " & $connectionLimit() &
+        " are open and none is waiting on a read (" & $total & " refused so far)")
   discard close(fd)
 
 proc admitConn(fd: cint; extraIdx: int) =
@@ -895,14 +904,13 @@ proc admitConn(fd: cint; extraIdx: int) =
       return
   if not fdTracked(fd):
     # connreg's deadline table is indexed by fdSlot(fd), so an fd whose slot
-    # is at or past MaxFds cannot be tracked. Refuse it; this caps concurrent
-    # connections. (A Winsock handle indexes by fd shr 2, see connreg.)
-    when defined(windows):
-      log(warn, "refusing handle " & $fd.int & " (slot " & $fdSlot(fd) &
-          " >= MaxFds " & $MaxFds & ", at connection cap)")
-    else:
-      log(warn, "refusing fd " & $fd.int & " >= MaxFds " & $MaxFds & " (at connection cap)")
+    # is past its end cannot be tracked. `serve` sizes the table for every fd
+    # the process may hold, so this is a handle beyond `MaxFdSlots` slots.
+    log(warn, "refusing connection: fd " & $fd.int & " is past the " & $fdSlots() &
+        " slots of the deadline table")
     discard close(fd)
+  elif not makeRoom():
+    refuseFull(fd)
   elif serverConfigView()[].maxInflightBytes > 0 and
        inflightBytes() >= serverConfigView()[].maxInflightBytes:
     # The aggregate cap: per-connection caps bound one connection, this
@@ -915,6 +923,7 @@ proc admitConn(fd: cint; extraIdx: int) =
     if serverConfigView()[].tcpNoDelay: net.setNoDelay(fd)  # std/ioring has one too
     setKeepalive(fd, serverConfigView()[].keepaliveIdleSec, serverConfigView()[].keepaliveIntvlSec,
                  serverConfigView()[].keepaliveCnt, serverConfigView()[].userTimeoutMs)
+    connOpened()
     spawnTaskSpread handleConn(fd, extraIdx)
 
 when defined(posix):
@@ -1069,8 +1078,21 @@ proc serve*(port: uint16; config = serverConfig(); bindAddr = "";
   setServerConfig(config)
   when defined(hashiTls): loadTls()
   sealBootConfig()
+  # A slot in the deadline table for every fd the process may hold, so that
+  # which connections can be served never depends on their fd numbers.
   let nofile = openFileLimit()
-  setLingerCap((if nofile > 0: min(MaxFds, nofile) else: MaxFds) div 4)
+  if nofile > 0: sizeFdTable(nofile)
+  let room = if nofile > 0: min(nofile, fdSlots()) else: fdSlots()
+  var limit = serverConfigView()[].maxConnections
+  if limit <= 0:
+    limit = room - room div 8
+  elif limit > room:
+    log(warn, "hashi http: maxConnections " & $limit & " is more than the " & $room &
+              " fds this process may hold; using " & $room)
+    limit = room
+  setConnectionLimit(limit)
+  setLingerCap(limit div 4)
+  log(info, "hashi http: at most " & $connectionLimit() & " connections")
   ignoreSigpipe()
   initLoop()
   let mainFds = listenOrQuit(port, bindAddr, "")

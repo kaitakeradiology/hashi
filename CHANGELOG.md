@@ -34,8 +34,27 @@ notes.
   request body is not timed. `headTimeoutsTotal` counts the connections
   closed; 0 turns the deadline off.
 
+- `ServerConfig.maxConnections`: the most connections open at once, on
+  every listener. The default, 0, is seven eighths of the soft
+  `RLIMIT_NOFILE`. `connectionsNow`, `evictedTotal` and `refusedTotal`
+  report the count, the connections closed to make room and those refused.
+
 ### Changed
 
+- The connection limit no longer depends on fd numbers, and reaching it no
+  longer shuts new clients out. The deadline table had 8192 slots indexed
+  by fd, so a connection whose fd was 8192 or above was closed as soon as
+  it was accepted, however few connections were open: an application
+  holding other fds reached that point sooner. And while 8192 clients held
+  idle keep-alive connections, every new connection was refused until the
+  idle timeout freed one. `serve` now sizes the table from the soft
+  `RLIMIT_NOFILE` (up to `MaxFdSlots`, 2097152) and counts connections
+  against `maxConnections`. At the limit it closes the connections nearest
+  their idle deadline to admit a new one; a connection whose handler is
+  running, and a WebSocket, are never closed for this. A new connection is
+  refused only when none is waiting on a read, and that is logged once a
+  second, not once per connection. `MaxFds` is gone: `fdSlots()` is the
+  table's size and `MinFdSlots` its size before `serve`.
 - CI is pinned to Nimony `51aa83ad`, was `d5b04a3e`. hashi's source needed
   no change. Nimony now rejects an unused local (nim-lang/nimony#3276), so
   an application built with it may need unused `let`, `var` and `const`

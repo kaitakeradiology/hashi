@@ -1,12 +1,12 @@
 ## Windows only (D3-1..D3-3, F3): the listener's exclusivity, its
-## non-inheritance, and handles above MaxFds. Run on the Windows builder; on
+## non-inheritance, and handles above the slot count. Run on the Windows builder; on
 ## other platforms it compiles to a no-op that says so.
 ##
 ##   - a second socket cannot bind a live listener's port, with or without
 ##     SO_REUSEADDR (Winsock's SO_REUSEADDR would let it hijack the port;
 ##     tryListenTcp sets SO_EXCLUSIVEADDRUSE);
 ##   - the listener's handle carries no HANDLE_FLAG_INHERIT;
-##   - a handle value above MaxFds is tracked by the deadline table (the many-
+##   - a handle value above the slot count is tracked by the deadline table (the many-
 ##     sockets loop is bounded: at most MaxSockets creations, all closed).
 import std/syncio
 import testkit
@@ -64,7 +64,7 @@ when defined(windows):
     check claimPort(-1.cint) != 0, "claimPort on a bad handle fails (the fail-closed input)"
     discard close(l.fd)
 
-    section "handles above MaxFds are tracked"
+    section "handles above the slot count are tracked"
     var socks: seq[cint] = @[]
     var high = -1.cint
     var i = 0
@@ -72,9 +72,9 @@ when defined(windows):
       let s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP)
       if s < 0: break
       socks.add s
-      if s.int > MaxFds: high = s
+      if s.int > fdSlots(): high = s
       i = i + 1
-    check high >= 0, "reached a handle above " & $MaxFds & " within " & $MaxSockets & " sockets"
+    check high >= 0, "reached a handle above " & $fdSlots() & " within " & $MaxSockets & " sockets"
     if high >= 0:
       check fdTracked(high), "the handle " & $high.int & " is tracked"
       setDeadline(high, 4242'i64)

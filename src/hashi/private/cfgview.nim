@@ -57,6 +57,12 @@ type
                              ## now and then never shows; this bounds the whole.
     reapIntervalMs*: int     ## Reaper sweep period; 0 means 1000 while `idleTimeoutMs`,
                              ## `headTimeoutMs` or `wsIdleTimeoutMs` is set.
+    maxConnections*: int     ## Most connections open at once, HTTP and WebSocket,
+                             ## on every listener; 0 = seven eighths of the soft
+                             ## `RLIMIT_NOFILE`, leaving the rest for the
+                             ## application's own files and sockets. At the limit
+                             ## the connections nearest their idle deadline are
+                             ## closed to make room; see `hashi/http/connreg`.
     maxInflightBytes*: int   ## Refuse new connections at this many bytes buffered
                              ## across all connections (see `hashi/http/connreg`);
                              ## 0 = no budget.
@@ -116,6 +122,7 @@ proc defaultServerConfig*(): ServerConfig =
                         idleTimeoutMs: 30_000,
                         headTimeoutMs: 30_000,
                         reapIntervalMs: 0,
+                        maxConnections: 0,
                         maxInflightBytes: 1_073_741_824,
                         wsPingIntervalMs: 20_000,
                         wsIdleTimeoutMs: 60_000,
@@ -125,8 +132,8 @@ proc defaultServerConfig*(): ServerConfig =
 
 proc validateServerConfig*(c: ServerConfig): string =
   ## "" when `c` is usable, else a one-line reason. Refuses a
-  ## `maxRequestHead` that is not positive, a negative `maxInflightBytes`,
-  ## `headTimeoutMs`,
+  ## `maxRequestHead` that is not positive, a negative `maxConnections`,
+  ## `maxInflightBytes`, `headTimeoutMs`,
   ## `wsPingIntervalMs` or `wsIdleTimeoutMs`, a `wsIdleTimeoutMs` under twice
   ## `wsPingIntervalMs` when both are set, a `lingerMs` outside
   ## 0..`MaxLingerMs`, and, while `lingerMs` is set, a `lingerIdleMs` that is
@@ -134,6 +141,8 @@ proc validateServerConfig*(c: ServerConfig): string =
   result = ""
   if c.maxRequestHead <= 0:
     result = "maxRequestHead must be positive (got " & $c.maxRequestHead & ")"
+  elif c.maxConnections < 0:
+    result = "maxConnections must not be negative (got " & $c.maxConnections & ")"
   elif c.maxInflightBytes < 0:
     result = "maxInflightBytes must not be negative (got " & $c.maxInflightBytes & ")"
   elif c.headTimeoutMs < 0:
