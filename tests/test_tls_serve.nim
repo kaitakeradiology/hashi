@@ -9,6 +9,7 @@ import std/[syncio, strutils, atomics, rawthreads, monotimes]
 import hashi
 import hashi/buffer
 import hashi/tls
+import hashi/http/connreg
 from std/posix/posix import close, SockLen, errno
 import testkit
 
@@ -501,6 +502,26 @@ proc clientTask() {.passive.} =
     check ms >= 200 and ms < 5000, "once the idle timeout passes (" & $ms & " ms)"
     discard close(fd)
   block:
+    # A handshake record of 16384 bytes, sent a byte every 100 ms: never
+    # silent for the idle timeout, never complete.
+    let fd = connectTo(port)
+    let t0 = getMonoTime()
+    discard writeAll(fd, "\x16\x03\x01\x40\x00")
+    var buf = default(array[64, char])
+    var closed = false
+    while not closed and int((getMonoTime() - t0).inMilliseconds) < 4000:
+      let n = readNow(fd, addr buf[0], buf.len)
+      if n != ReadLater:
+        closed = true
+      else:
+        discard writeAll(fd, "\x00")
+        sleepMs(100)
+    let ms = int((getMonoTime() - t0).inMilliseconds)
+    check closed, "a handshake sent a byte at a time is closed"
+    check ms >= 500 and ms < 2500, "once headTimeoutMs passes (" & $ms & " ms)"
+    check headTimeoutsTotal() >= 1'i64, "and counted"
+    discard close(fd)
+  block:
     let c = connected(port)
     let r = roundTrip(c, "GET /ok HTTP/1.1\r\nHost: localhost\r\n\r\n")
     check endsWith(r, "\r\n\r\nok"), "the server still serves after those"
@@ -530,6 +551,7 @@ setStreamHandler(isStream, onStream)
 setBootTask(clientTask)
 var cfg = serverConfig()
 cfg.idleTimeoutMs = 300
+cfg.headTimeoutMs = 600
 cfg.reapIntervalMs = 50
 var th: RawThread
 try:

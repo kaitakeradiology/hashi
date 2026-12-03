@@ -19,6 +19,7 @@ block: check d.maxWsPayload == MaxWsPayload, "default maxWsPayload = const"
 block: check d.maxWsMessage == MaxWsMessage, "default maxWsMessage = const"
 block: check d.tcpNoDelay, "nodelay on by default"
 block: check d.idleTimeoutMs > 0, "the idle reaper is armed out of the box"
+block: check d.headTimeoutMs == 30_000, "a header section has 30 s to arrive by default"
 block: check d.keepaliveIdleSec > 0 and d.keepaliveIntvlSec > 0 and d.keepaliveCnt > 0,
       "kernel dead-peer detection on by default"
 block: check d.maxInflightBytes > 0, "aggregate buffered-byte budget on by default"
@@ -32,6 +33,12 @@ block: check d.lingerIdleMs == 1000, "and stops after 1 s of silence"
 
 section "validateServerConfig"
 block: check validateServerConfig(d) == "", "the defaults are valid"
+block:
+  var c = defaultServerConfig()
+  c.headTimeoutMs = 0
+  check validateServerConfig(c) == "", "headTimeoutMs 0 (off) is valid"
+  c.headTimeoutMs = -1
+  check validateServerConfig(c).len > 0, "a negative headTimeoutMs is refused"
 block:
   var c = defaultServerConfig()
   c.wsPingIntervalMs = 0

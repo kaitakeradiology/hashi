@@ -23,6 +23,17 @@ notes.
   follow read it from the request. A thread variable cannot carry this
   once a request may resume on another worker.
 
+- `ServerConfig.headTimeoutMs`, 30 s by default: the time a request's
+  header section may take to arrive, counted from its first byte.
+  `idleTimeoutMs` measures silence, so a client that sent a few bytes of a
+  header section every so often was never reaped and held its connection
+  for as long as it liked. Such a connection is now closed, without a
+  response, when the section is still incomplete at the deadline. A TLS
+  handshake has the same time from the client's first byte. A connection
+  waiting between requests is still under `idleTimeoutMs` alone, and a
+  request body is not timed. `headTimeoutsTotal` counts the connections
+  closed; 0 turns the deadline off.
+
 ### Changed
 
 - CI is pinned to Nimony `51aa83ad`, was `d5b04a3e`. hashi's source needed

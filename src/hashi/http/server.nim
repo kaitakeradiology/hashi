@@ -252,6 +252,9 @@ type
     bodyPos: int                ## chunked body: bytes of `acc` already decoded
     hb: HeadBuf                 ## each response's head, written in place
     linger: bool                ## end with a lingering close (see `handleConn`)
+    inHead: bool                ## waiting for a header section (or the TLS handshake)
+    headBy: int64               ## when that wait ends, in monotonic ticks; 0 until
+                                ## its first byte arrives
     when defined(hashiTls):
       link: nil TlsLink         ## the TLS session, when the connection has one
 
@@ -309,21 +312,40 @@ proc timedRead(c: Conn): int {.passive.} =
   ## is indistinguishable from a stalled one, and dead-peer detection on the
   ## write side is `TCP_USER_TIMEOUT`'s job (see `setKeepalive`).
   ##
+  ## While `c.inHead`, the first bytes to arrive start the header-section
+  ## clock (`ServerConfig.headTimeoutMs`), and from then the wait is armed
+  ## with whichever of the two deadlines is sooner. Bytes do not reset that
+  ## clock: at `c.headBy` the answer is 0 without waiting, and a wait in
+  ## progress is ended by the reaper.
+  ##
   ## Bytes are used only if the handler wins `claimDeadline` against the
   ## reaper; otherwise they are dropped and the answer is 0, as for a closed
   ## peer, so a request is never run on a connection being shut. Once claimed the
   ## slot is 0, so the handler and its response write run untimed.
   let w = serverConfigView()[].idleTimeoutMs
+  let ht = serverConfigView()[].headTimeoutMs
   var armed = 0'i64
-  if w > 0:
-    armed = getMonoTime().ticks + w.int64 * 1_000_000'i64
+  if w > 0 or c.headBy != 0'i64:
+    let now = getMonoTime().ticks
+    if w > 0: armed = now + w.int64 * 1_000_000'i64
+    if c.headBy != 0'i64:
+      if now >= c.headBy:
+        countHeadTimeout()
+        return 0
+      if armed == 0'i64 or c.headBy < armed: armed = c.headBy
     setDeadline(c.fd, armed)
   result = waitRead(c.fd, addr c.rbuf[0], c.rbuf.len)
-  if w > 0:
+  if armed != 0'i64:
     if result > 0:
       if not claimDeadline(c.fd, armed): result = 0
     else:
       setDeadline(c.fd, 0'i64)
+  if c.inHead and ht > 0:
+    if result > 0:
+      if c.headBy == 0'i64:
+        c.headBy = getMonoTime().ticks + ht.int64 * 1_000_000'i64
+    elif c.headBy != 0'i64 and getMonoTime().ticks >= c.headBy:
+      countHeadTimeout()
 
 when defined(hashiTls):
   proc tlsWaitFill(c: Conn): int {.passive.} =
@@ -405,9 +427,14 @@ proc headNow(c: Conn): HeadOutcome =
 proc awaitHead(c: Conn): HeadOutcome {.passive.} =
   ## `headNow`, waiting on the ring while the head is incomplete: a full head
   ## of at most `maxRequestHead` bytes in `c.req`, or the peer closed, or
-  ## `hoTooBig`.
+  ## `hoTooBig`. `hoClosed` too when the head is still incomplete
+  ## `headTimeoutMs` after its first byte.
   result = headNow(c)
   while result == hoMore:
+    let ht = serverConfigView()[].headTimeoutMs
+    if ht > 0 and c.headBy == 0'i64 and c.acc.len > 0:
+      # Part of the head came with the bytes before it, not from a wait.
+      c.headBy = getMonoTime().ticks + ht.int64 * 1_000_000'i64
     if waitFill(c) <= 0: return hoClosed
     result = headNow(c)
 
@@ -726,7 +753,8 @@ when defined(hashiTls):
 
   proc tlsAccept(c: Conn): bool {.passive.} =
     ## Run the TLS handshake on a fresh connection, each wait for the client
-    ## under the idle deadline. False when it fails or the client goes away.
+    ## under the idle deadline and the whole under `headTimeoutMs` from the
+    ## client's first byte. False when it fails or the client goes away.
     var step = tlsBegin(c)
     while step == tsWantInput:
       let flight = tlsOutput(c)
@@ -767,10 +795,13 @@ proc handleConn(fd: cint; extraIdx: int) {.passive.} =
   let viaProxy = isTrustedProxy(c.peer)
   let peerIp = if viaProxy: "" else: attributedClientIp(c.peer, @[], "")
   var keepGoing = true
+  c.inHead = true
   when defined(hashiTls):
     if tlsOn(): keepGoing = tlsAccept(c)
   while keepGoing:
     keepGoing = false
+    c.inHead = true
+    c.headBy = 0'i64       # each header section, and the handshake, has its own
     var ho = headNow(c)
     if ho == hoMore:
       # Look once more after the tasks already queued have run, before
@@ -780,6 +811,8 @@ proc handleConn(fd: cint; extraIdx: int) {.passive.} =
       ho = headNow(c)
     let waited = ho == hoMore
     if waited: ho = awaitHead(c)
+    c.inHead = false
+    c.headBy = 0'i64
     case ho
     of hoClosed, hoMore: discard     # awaitHead never answers hoMore
     of hoTooBig: reject(c, 431)
@@ -935,9 +968,9 @@ proc acceptLoop(listenFd: cint; extraIdx: int) {.passive.} =
 
 proc reaperLoop() {.passive.} =
   ## Periodic sweep that shuts down connections stalled past their armed
-  ## deadline (`connreg`). Spawned only when `idleTimeoutMs` or
-  ## `wsIdleTimeoutMs` is set: the WebSocket idle close arms a deadline as
-  ## the backstop for its own CLOSE.
+  ## deadline (`connreg`). Spawned only when `idleTimeoutMs`,
+  ## `headTimeoutMs` or `wsIdleTimeoutMs` is set: the WebSocket idle close
+  ## arms a deadline as the backstop for its own CLOSE.
   var interval = serverConfigView()[].reapIntervalMs
   if interval <= 0: interval = 1000
   while true:
@@ -1059,8 +1092,10 @@ proc serve*(port: uint16; config = serverConfig(); bindAddr = "";
       let idx = allIdx[i]
       spawnTask acceptLoop(fd, idx)
   if hasBootTask(): spawnTask bootRunner()
-  if serverConfigView()[].idleTimeoutMs > 0 or serverConfigView()[].wsIdleTimeoutMs > 0:
+  if serverConfigView()[].idleTimeoutMs > 0 or serverConfigView()[].headTimeoutMs > 0 or
+     serverConfigView()[].wsIdleTimeoutMs > 0:
     log(info, "hashi http: idle reaper on (idle=" & $serverConfigView()[].idleTimeoutMs &
+              "ms, head=" & $serverConfigView()[].headTimeoutMs &
               "ms, ws idle=" & $serverConfigView()[].wsIdleTimeoutMs & "ms)")
     spawnTask reaperLoop()
   when defined(posix):

@@ -50,8 +50,13 @@ type
     # window, so only genuine silence is reaped. See `hashi/http/connreg`.
     # WebSocket reads are bounded by `wsIdleTimeoutMs` instead.
     idleTimeoutMs*: int      ## Max silence on a blocked HTTP read; 0 = off.
-    reapIntervalMs*: int     ## Reaper sweep period; 0 means 1000 while `idleTimeoutMs`
-                             ## or `wsIdleTimeoutMs` is set.
+    headTimeoutMs*: int      ## Longest a request's header section may take to
+                             ## arrive, from its first byte (for a TLS connection,
+                             ## the handshake likewise); 0 = off. `idleTimeoutMs`
+                             ## measures silence, which a client sending a byte
+                             ## now and then never shows; this bounds the whole.
+    reapIntervalMs*: int     ## Reaper sweep period; 0 means 1000 while `idleTimeoutMs`,
+                             ## `headTimeoutMs` or `wsIdleTimeoutMs` is set.
     maxInflightBytes*: int   ## Refuse new connections at this many bytes buffered
                              ## across all connections (see `hashi/http/connreg`);
                              ## 0 = no budget.
@@ -95,7 +100,7 @@ const MaxLingerMs* = 60_000
 proc defaultServerConfig*(): ServerConfig =
   ## The built-in defaults: size limits from each layer's own consts, the
   ## idle reaper and kernel dead-peer detection on (`TCP_USER_TIMEOUT`
-  ## 60 s), a 1 GiB aggregate budget for bytes buffered across connections,
+  ## 60 s), 30 s for a request's header section to arrive, a 1 GiB aggregate budget for bytes buffered across connections,
   ## and the WebSocket keepalive on: a PING after 20 s of inbound silence,
   ## CLOSE 1001 after 60 s, and a lingering close of up to 5 s (1 s of
   ## silence ends it) after a rejection.
@@ -109,6 +114,7 @@ proc defaultServerConfig*(): ServerConfig =
                         keepaliveCnt: 3,
                         userTimeoutMs: 60_000,
                         idleTimeoutMs: 30_000,
+                        headTimeoutMs: 30_000,
                         reapIntervalMs: 0,
                         maxInflightBytes: 1_073_741_824,
                         wsPingIntervalMs: 20_000,
@@ -120,6 +126,7 @@ proc defaultServerConfig*(): ServerConfig =
 proc validateServerConfig*(c: ServerConfig): string =
   ## "" when `c` is usable, else a one-line reason. Refuses a
   ## `maxRequestHead` that is not positive, a negative `maxInflightBytes`,
+  ## `headTimeoutMs`,
   ## `wsPingIntervalMs` or `wsIdleTimeoutMs`, a `wsIdleTimeoutMs` under twice
   ## `wsPingIntervalMs` when both are set, a `lingerMs` outside
   ## 0..`MaxLingerMs`, and, while `lingerMs` is set, a `lingerIdleMs` that is
@@ -129,6 +136,8 @@ proc validateServerConfig*(c: ServerConfig): string =
     result = "maxRequestHead must be positive (got " & $c.maxRequestHead & ")"
   elif c.maxInflightBytes < 0:
     result = "maxInflightBytes must not be negative (got " & $c.maxInflightBytes & ")"
+  elif c.headTimeoutMs < 0:
+    result = "headTimeoutMs must not be negative (got " & $c.headTimeoutMs & ")"
   elif c.wsPingIntervalMs < 0:
     result = "wsPingIntervalMs must not be negative (got " & $c.wsPingIntervalMs & ")"
   elif c.wsIdleTimeoutMs < 0:

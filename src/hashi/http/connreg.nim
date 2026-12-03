@@ -90,6 +90,7 @@ var gDeadline: array[MaxFds, int64]   ## 0 = not watched; else the deadline in m
 var gReapCount: int64                 ## Total connections reaped, for `reapedTotal`.
 var gReapWonCount: int64              ## Reads discarded because the reaper claimed first.
 var gWsIdleCloseCount: int64          ## WebSocket idle closes, for `wsIdleClosedTotal`.
+var gHeadTimeoutCount: int64          ## Header sections that ran out of time, for `headTimeoutsTotal`.
 var gInflight: int64                  ## Bytes buffered across connections, not yet consumed.
 var gLingering: int64                 ## Connections lingering now, for `lingeringNow`.
 var gLingerClosed: int64              ## Lingering closes finished, for `lingerClosedTotal`.
@@ -177,6 +178,18 @@ proc wsIdleClosedTotal*(): int64 =
   ## since boot, for app /metrics. Counted apart from `reapedTotal`: the
   ## keepalive closes these itself, with a CLOSE 1001.
   atomicLoad(gWsIdleCloseCount)
+
+proc countHeadTimeout*() =
+  ## Record one connection ended because its header section was incomplete
+  ## at `headTimeoutMs`.
+  discard atomicFetchAdd(gHeadTimeoutCount, 1'i64)
+
+proc headTimeoutsTotal*(): int64 =
+  ## Cumulative connections ended because a request's header section (or a
+  ## TLS handshake) was still incomplete `headTimeoutMs` after its first
+  ## byte, since boot, for app /metrics. One the reaper shut is also in
+  ## `reapedTotal`.
+  atomicLoad(gHeadTimeoutCount)
 
 proc setLingerCap*(n: int) =
   ## Set how many connections may linger at once; 0 or less turns lingering

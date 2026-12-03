@@ -159,7 +159,13 @@ abort the process, which is why the parsers are fuzzed. See
 **Limits and timeouts** live in `ServerConfig`: request-head and body
 caps, WebSocket payload and message caps, Nagle, kernel keepalive, the
 idle reaper that shuts down an HTTP connection blocked on a read with no
-inbound bytes, and the WebSocket keepalive. Writes are never timed by the
+inbound bytes, the time a header section may take, and the WebSocket
+keepalive. `idleTimeoutMs` (30 s) measures silence, so it never ends a
+connection that sends a byte now and then; `headTimeoutMs` (30 s) counts
+from the first byte of a request's header section, or of a TLS handshake,
+and closes the connection without a response when the section is still
+incomplete. `headTimeoutsTotal` (`hashi/http/connreg`) counts these. A
+connection waiting between requests and a request body are not under it. Writes are never timed by the
 application; a stalled peer on the write side is the kernel's job via
 `TCP_USER_TIMEOUT` (60 s by default). `serve` exits 1 on a config
 `validateServerConfig` rejects, and on a trusted-proxy entry
