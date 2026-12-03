@@ -270,6 +270,7 @@ type
     boClosed
     boBad       ## ambiguous framing or a malformed chunked body
     boTooBig    ## Content-Length over `maxBodySize`
+    boBusy      ## still arriving with the in-flight total at `maxInflightBytes`
     boMore      ## incomplete, and nothing more has arrived yet
 
 when defined(hashiTls):
@@ -374,8 +375,9 @@ proc waitFill(c: Conn): int {.passive.} =
 
 proc lingersAfter(status: int): bool =
   ## The rejections a client may still be sending into: a body or head over
-  ## its cap, a request on a WebSocket-only listener, a refused origin.
-  status == 413 or status == 431 or status == 426 or status == 403
+  ## its cap, a body cut short at `maxInflightBytes`, a request on a
+  ## WebSocket-only listener, a refused origin.
+  status == 413 or status == 431 or status == 426 or status == 403 or status == 503
 
 proc sendAll(c: Conn; data: string): bool {.passive.} =
   ## Write all of `data` to the client, encrypted on a TLS connection.
@@ -390,7 +392,7 @@ proc sendAll(c: Conn; data: string): bool {.passive.} =
 proc reject(c: Conn; status: int) {.passive.} =
   ## Answer `status` with an empty body and `Connection: close`; the caller
   ## ends the connection. Once the whole response is written, a 413, 431,
-  ## 426 or 403 marks the connection to linger; a 400 does not, since the
+  ## 426, 403 or 503 marks the connection to linger; a 400 does not, since the
   ## client's framing is already in doubt.
   if sendAll(c, serialize(newResponse(status), closing = true)) and lingersAfter(status):
     c.linger = true
@@ -438,11 +440,20 @@ proc awaitHead(c: Conn): HeadOutcome {.passive.} =
     if waitFill(c) <= 0: return hoClosed
     result = headNow(c)
 
+proc bodyOverBudget(c: Conn): bool =
+  ## Whether the body being read must be given up: the in-flight total is at
+  ## `maxInflightBytes` and this connection holds more than its share
+  ## (`overBudget`).
+  let cfg = serverConfigView()
+  result = overBudget(c.acc.len, cfg[].maxInflightBytes,
+                      max(InflightShare, cfg[].maxRequestHead))
+
 proc bodyNow(c: Conn; need: var int): BodyOutcome =
   ## Decode the body `c.req`'s headers frame into `c.req.body` from what
   ## `c.acc` holds and what has already arrived; `boMore` when it is
-  ## incomplete and the socket is empty. `need` becomes how many bytes of
-  ## `c.acc` the whole request occupies.
+  ## incomplete and the socket is empty, `boBusy` when it is incomplete and
+  ## `bodyOverBudget`. `need` becomes how many bytes of `c.acc` the whole
+  ## request occupies.
   let bi = c.facts.framing
   need = c.req.headBytes
   case bi.kind
@@ -457,6 +468,7 @@ proc bodyNow(c: Conn; need: var int): BodyOutcome =
       let n = fillNow(c)
       if n == ReadLater: return boMore
       if n <= 0: return boClosed
+      if c.acc.len < need and bodyOverBudget(c): return boBusy
     c.req.body = substr(c.acc, c.req.headBytes, need - 1)
     result = boOk
   of bkChunked:
@@ -482,6 +494,9 @@ proc bodyNow(c: Conn; need: var int): BodyOutcome =
           result = boMore
           done = true
         elif n <= 0:
+          done = true
+        elif bodyOverBudget(c):
+          result = boBusy
           done = true
 
 proc awaitBody(c: Conn; need: var int): BodyOutcome {.passive.} =
@@ -839,6 +854,12 @@ proc handleConn(fd: cint; extraIdx: int) {.passive.} =
         of boClosed, boMore: discard   # awaitBody never answers boMore
         of boBad: reject(c, 400)
         of boTooBig: reject(c, 413)
+        of boBusy:
+          if countOverBudget(getMonoTime().ticks):
+            log(warn, "ending connections that are still receiving: " &
+                $serverConfigView()[].maxInflightBytes & " bytes are in flight (" &
+                $overBudgetTotal() & " ended so far)")
+          reject(c, 503)
         of boOk:
           c.req.startNanos = getMonoTime().ticks
           let closing = shouldClose(c.facts, c.req.version)

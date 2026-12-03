@@ -63,9 +63,11 @@ type
                              ## application's own files and sockets. At the limit
                              ## the connections nearest their idle deadline are
                              ## closed to make room; see `hashi/http/connreg`.
-    maxInflightBytes*: int   ## Refuse new connections at this many bytes buffered
-                             ## across all connections (see `hashi/http/connreg`);
-                             ## 0 = no budget.
+    maxInflightBytes*: int   ## The most bytes all connections together may hold
+                             ## unparsed. At it a new connection is answered 503,
+                             ## and a connection still receiving a body or a
+                             ## WebSocket message beyond its share is ended (see
+                             ## `hashi/http/connreg`); 0 = no budget.
     # WebSocket keepalive, run by a `wsRecv` parked for inbound bytes. Both
     # clocks count from the last inbound byte only: a write succeeding proves
     # just that the kernel buffered it. See `recvMessage` in

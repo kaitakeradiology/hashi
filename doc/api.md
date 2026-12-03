@@ -184,6 +184,20 @@ them itself. Only when no connection is waiting on a read is a new one
 closed unserved, with one log line a second. `connectionsNow`,
 `evictedTotal` and `refusedTotal` (`hashi/http/connreg`) report all three.
 
+**Memory budget.** `maxBodySize`, `maxWsMessage` and `maxWsPayload` bound
+one connection; `maxInflightBytes` (1 GiB) bounds what all of them hold
+unparsed at once: request bytes not yet handled and WebSocket messages
+being assembled. At the budget a new connection is answered 503, and so is
+a request whose body is still arriving; a WebSocket still receiving is
+closed with 1013. A connection holding no more than 64 KiB (or
+`maxRequestHead`, when that is larger) is exempt, so small requests are
+served throughout, and the total can pass the budget by that much for each
+connection. Requests already received in full run to completion. The
+count is of bytes received: a decoded chunked body and a handler's own
+copies come on top, so set the budget to well under the memory the process
+may use. `inflightBytes` and `overBudgetTotal` report the total and the
+connections ended.
+
 **Lingering close.** A 413, 431, 426 or 403 (and a before-middleware
 claim on a WebSocket upgrade or SSE request, when the client has sent
 more than the request) can reach a client that is still sending. Closing

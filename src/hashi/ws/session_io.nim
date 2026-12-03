@@ -32,6 +32,7 @@ import hashi/http/request
 import hashi/http/config
 import hashi/private/cfgview
 import hashi/http/connreg   # setDeadline, addInflight/subInflight, countWsIdleClose
+import hashi/log
 import hashi/ws/frame
 import hashi/ws/protocol
 import hashi/ws/session
@@ -441,13 +442,22 @@ proc awaitInbound(ws: WsConn): int {.passive.} =
     else:
       result = recvNow(ws)
 
+proc wsOverBudget(ws: WsConn): bool =
+  ## Whether the connection must be closed: the in-flight total is at
+  ## `maxInflightBytes` and its inbound buffer and the message it is
+  ## assembling together hold more than its share (`overBudget`).
+  let cfg = serverConfigView()
+  result = overBudget(ws.acc.len + assembledLen(ws.st), cfg[].maxInflightBytes,
+                      max(InflightShare, cfg[].maxRequestHead))
+
 proc recvMessage(ws: WsConn; blocking: bool): WsMessage {.passive.} =
   ## The receive loop behind `wsRecv` and `wsPeek`: parse frames from the
   ## inbound buffer, reading more when a frame is incomplete, until a
   ## complete data message or a close. Ping → pong and the close handshake
   ## are answered here; a protocol error sends the right close code and
   ## yields `wmClose`, with `ws.open` already false. The limits are the
-  ## server config's.
+  ## server config's. A read that leaves the connection `wsOverBudget` sends
+  ## CLOSE 1013 (try again later) and yields `wmClose` likewise.
   ##
   ## Every inbound byte, whichever call read it, restarts the keepalive
   ## clocks (`ws.lastInbound`). A `blocking` read parks until bytes arrive
@@ -485,6 +495,15 @@ proc recvMessage(ws: WsConn; blocking: bool): WsMessage {.passive.} =
         addInflight(n)
         appendBytes(ws.acc, addr ws.rbuf[0], n)
         ws.lastInbound = getMonoTime().ticks
+        if wsOverBudget(ws):
+          if countOverBudget(ws.lastInbound):
+            log(warn, "closing WebSockets that are still receiving: " &
+                $serverConfigView()[].maxInflightBytes & " bytes are in flight (" &
+                $overBudgetTotal() & " ended so far)")
+          discard readerEmit(ws, serializeFrame(opClose, closeFrameBody(1013)), lnControl)
+          ws.open = false
+          result = WsMessage(kind: wmClose, data: "")
+          done = true
     elif pr[0] == psError:
       discard readerEmit(ws, serializeFrame(opClose, closeFrameBody(1002)), lnControl)
       ws.open = false

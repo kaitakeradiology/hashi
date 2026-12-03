@@ -29,9 +29,12 @@
 ##
 ## The byte count is the aggregate bound the per-connection caps cannot give:
 ## every read adds (`addInflight`), every consumed or dropped byte subtracts
-## (`subInflight`), and the acceptor refuses new connections at
-## `ServerConfig.maxInflightBytes` so many part-buffered requests cannot
-## outgrow the machine. It covers the bytes a connection holds unparsed (an
+## (`subInflight`), so many part-buffered requests cannot outgrow the
+## machine. At `ServerConfig.maxInflightBytes` the acceptor refuses new
+## connections, and a connection that reads more while it already holds
+## more than its share is ended (`overBudget`): its request is answered
+## 503, or its WebSocket closed with 1013. The connections that hold bytes
+## and receive no more are left to finish. It covers the bytes a connection holds unparsed (an
 ## HTTP connection's read buffer, a WebSocket's inbound frame buffer) and
 ## the payload of a fragmented WebSocket message while it is assembled, up
 ## to `maxWsMessage` per connection, until the message is delivered,
@@ -160,9 +163,38 @@ proc inflightBytes*(): int64 =
   ## Total bytes buffered across all connections and not yet consumed by a
   ## parser, plus fragmented WebSocket messages being assembled. The
   ## per-connection caps bound one connection; this bounds all
-  ## of them at once, and the acceptor refuses new connections at
-  ## `ServerConfig.maxInflightBytes`.
+  ## of them at once, at `ServerConfig.maxInflightBytes`.
   atomicLoad(gInflight)
+
+const InflightShare* = 65536
+  ## Bytes a connection may always hold, whatever the total: see `overBudget`.
+
+var gOverBudget: int64      ## Connections ended at the budget, for `overBudgetTotal`.
+var gBudgetLogged: int64    ## When one was last logged, in monotonic ticks.
+
+proc overBudget*(held, budget, share: int): bool =
+  ## Whether a connection that holds `held` counted bytes and has just read
+  ## more must be ended: the total is at `budget`
+  ## (`ServerConfig.maxInflightBytes`; 0 = no budget) and the connection
+  ## holds more than `share`. A connection within its share is never ended
+  ## for the total, so a small request is still served while large ones
+  ## fill the budget; the total can pass the budget by one share for each
+  ## connection.
+  budget > 0 and held > share and inflightBytes() >= int64(budget)
+
+proc countOverBudget*(nowNanos: int64): bool =
+  ## Record one connection ended at the budget. True when it should be
+  ## logged: at most once a second.
+  discard atomicFetchAdd(gOverBudget, 1'i64)
+  let last = atomicLoad(gBudgetLogged)
+  result = last == 0'i64 or nowNanos - last >= 1_000_000_000'i64
+  if result: atomicStore(gBudgetLogged, nowNanos)
+
+proc overBudgetTotal*(): int64 =
+  ## Cumulative connections ended because they went on receiving while the
+  ## in-flight total was at `ServerConfig.maxInflightBytes`, since boot (for
+  ## app /metrics).
+  atomicLoad(gOverBudget)
 
 proc setDeadline*(fd: cint; deadlineNanos: int64) =
   ## Arm (deadlineNanos > 0) or disarm (0) the reap deadline for `fd`.

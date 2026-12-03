@@ -55,6 +55,14 @@ notes.
   refused only when none is waiting on a read, and that is logged once a
   second, not once per connection. `MaxFds` is gone: `fdSlots()` is the
   table's size and `MinFdSlots` its size before `serve`.
+- `maxInflightBytes` is enforced on open connections. It was checked only
+  when a connection was accepted, so connections already open could each
+  grow to `maxBodySize` or `maxWsMessage`, and a few thousand WebSockets
+  sending an unfinished fragmented message exhausted memory whatever the
+  budget. Now a connection that goes on receiving while the total is at
+  the budget, and holds more than 64 KiB (or `maxRequestHead`), is ended:
+  a request is answered 503 and a WebSocket is closed with 1013.
+  `overBudgetTotal` counts them.
 - CI is pinned to Nimony `51aa83ad`, was `d5b04a3e`. hashi's source needed
   no change. Nimony now rejects an unused local (nim-lang/nimony#3276), so
   an application built with it may need unused `let`, `var` and `const`
