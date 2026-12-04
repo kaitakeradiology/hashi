@@ -113,6 +113,11 @@ notes.
   And a bare LF where a chunk-size line or the trailer section should end
   left the server waiting for a CRLF until the body deadline: it is now
   answered 400 at once.
+- A `Host` field value that is not a host with an optional port is refused
+  with 400 (RFC 9112 section 3.2). An empty value, one with userinfo
+  (`user@host`), a path, whitespace or a comma-separated list was
+  accepted, and a proxy and the server could then disagree about which
+  host a request names.
 
 ## [0.2.3] - 2026-12-01
 

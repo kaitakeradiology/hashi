@@ -201,6 +201,41 @@ proc isUnreserved(c: char): bool =
   result = (c >= 'a' and c <= 'z') or (c >= 'A' and c <= 'Z') or
            (c >= '0' and c <= '9') or c == '-' or c == '.' or c == '_' or c == '~'
 
+proc hostOk(v: string): bool =
+  ## Whether `v` is a Host field value (RFC 9110 §7.2): `uri-host [ ":" port ]`
+  ## with a non-empty host, which an "http" URI requires (§4.2.1). The host
+  ## is an IP-literal in brackets, or unreserved, percent-encoded and
+  ## sub-delim bytes; a comma, though a sub-delim, is refused, since it
+  ## reads as a list of hosts. So no userinfo, path, query or whitespace.
+  var i = 0
+  if v.len > 0 and v[0] == '[':
+    i = 1
+    while i < v.len and v[i] != ']':
+      let c = v[i]
+      if hexDigit(c) < 0 and c != ':' and c != '.': return false
+      inc i
+    if i >= v.len or i == 1: return false   # unclosed, or empty brackets
+    inc i
+  else:
+    while i < v.len and v[i] != ':':
+      let c = v[i]
+      if c == '%':
+        if i + 2 >= v.len or hexDigit(v[i+1]) < 0 or hexDigit(v[i+2]) < 0: return false
+        i = i + 2
+      elif not isUnreserved(c):
+        case c
+        of '!', '$', '&', '\'', '(', ')', '*', '+', ';', '=': discard
+        else: return false
+      inc i
+    if i == 0: return false                 # empty host
+  if i < v.len:
+    if v[i] != ':': return false
+    inc i
+    while i < v.len:
+      if v[i] < '0' or v[i] > '9': return false
+      inc i
+  result = true
+
 proc canonicalTarget*(target: var string): bool =
   ## Validate request-target `target` and rewrite it in place to its single
   ## canonical form, or return false to reject it (the server answers 400).
@@ -402,7 +437,9 @@ proc parseRequestHead*(data: string; req: var Request; facts: var HeadFacts): Pa
       return psError
     case h.name.len
     of 4:
-      if eqIgnoreCase(h.name, "Host"): inc hostCount
+      if eqIgnoreCase(h.name, "Host"):
+        inc hostCount
+        if not hostOk(h.value): return psError
     of 7:
       if eqIgnoreCase(h.name, "Upgrade"): facts.upgrade = true
     of 10:
@@ -417,6 +454,7 @@ proc parseRequestHead*(data: string; req: var Request; facts: var HeadFacts): Pa
 
   # Host (RFC 9112 §3.2): an HTTP/1.1 request must carry exactly one; more
   # than one is invalid — a request-routing ambiguity / smuggling vector.
+  # A value that is no `uri-host [ ":" port ]` was refused above.
   if hostCount > 1: return psError
   if version == Http11 and hostCount == 0: return psError
 

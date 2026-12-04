@@ -171,6 +171,20 @@ block:
   let (st, _) = parse("GET / HTTP/1.0" & CRLF & "Host: a" & CRLF & "Host: b" & CRLF & CRLF)
   check st == psError, "duplicate Host rejected even on HTTP/1.0"
 
+# The value is `uri-host [ ":" port ]` and nothing else.
+block:
+  for good in ["example.com", "example.com:8080", "127.0.0.1:8080", "[::1]", "[2001:db8::1]:443",
+               "a_b.example", "host:", "xn--bcher-kva.example", "%41.example"]:
+    let (st, _) = parse("GET / HTTP/1.1" & CRLF & "Host: " & good & CRLF & CRLF)
+    check st == psOk, "Host accepted: " & good
+  for bad in ["", "user@127.0.0.1:8080", "127.0.0.1:8080/path", "127.0.0.1:8080, other.example.com",
+              "a,b", "a b", "example.com:80a", "example.com:80:81", "[::1", "[::1]x", "[]", "[::g]",
+              "http://example.com", "a%zz", "a?b", "a#b"]:
+    let (st, _) = parse("GET / HTTP/1.1" & CRLF & "Host: " & bad & CRLF & CRLF)
+    check st == psError, "Host rejected: '" & bad & "'"
+  let (st, _) = parse("GET / HTTP/1.0" & CRLF & "Host: a@b" & CRLF & CRLF)
+  check st == psError, "an invalid Host rejected on HTTP/1.0 too"
+
 # ── eqIgnoreCase: cmpIgnoreCase(a, b) == 0, rejecting on length first ──
 var gSeed = 0x9E3779B9'u32
 proc rnd(n: int): int =

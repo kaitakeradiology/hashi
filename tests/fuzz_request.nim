@@ -122,6 +122,12 @@ block:
   check bad == 0, "no invariant violations over " & $iterations & " random inputs"
   echo "  (ok=", $okCount, " incomplete=", $incCount, " error=", $errCount, ")"
 
+proc randomHost(maxLen: int): string =
+  ## 1 .. maxLen bytes a reg-name may hold.
+  const alphabet = "abcxyzABC019-._~!$&'()*+;="
+  result = ""
+  for i in 0 ..< 1 + rnd(maxLen): result.add alphabet[rnd(alphabet.len)]
+
 # ── arm 2: round-trip on well-formed requests ──────────────────────────
 section "round-trip (well-formed)"
 
@@ -141,7 +147,7 @@ block:
     # collide with "Host", so this stays the only Host header.)
     if ver == "HTTP/1.1":
       names.add "Host"
-      values.add "h." & randomToken(6)
+      values.add "h." & randomHost(6)
     let nh = rnd(8)
     var j = 0
     while j < nh:
