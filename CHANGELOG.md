@@ -99,6 +99,14 @@ notes.
   an application built with it may need unused `let`, `var` and `const`
   declarations removed.
 
+### Fixed
+
+- A control byte in a field value is refused with 400 (RFC 9110 section
+  5.5). A value holding NUL, a bare CR or LF, or any other control byte
+  but HTAB was passed to the handler as it came, so a proxy in front that
+  read such a line differently could disagree with the server about where
+  a field ends.
+
 ## [0.2.3] - 2026-12-01
 
 ### Fixed

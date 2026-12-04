@@ -143,6 +143,15 @@ block:
   check st == psOk, "uncommon but valid token method accepted"
   check r.httpMethod == "PROPFIND", "method preserved"
 
+# A field value holds no control byte but HTAB (RFC 9110 §5.5): CR, LF and
+# NUL must be refused or replaced, and the parser refuses every one.
+block:
+  for bad in ["val\0ue", "val\rue", "val\nue", "abc\x07\x08f", "a\x1Fb", "a\x7Fb"]:
+    let (st, _) = parse("GET / HTTP/1.1" & CRLF & "Host: x" & CRLF & "X-Test: " & bad & CRLF & CRLF)
+    check st == psError, "a control byte in a field value rejected (" & $bad.len & " bytes)"
+  let (st, r) = parse("GET / HTTP/1.1" & CRLF & "X-Test: a\tb \xE9\xFF" & CRLF & "Host: x" & CRLF & CRLF)
+  check st == psOk and valueAt(r, 0) == "a\tb \xE9\xFF", "HTAB and obs-text in a field value kept"
+
 # ── Host header (RFC 9112 §3.2) ────────────────────────────────────────
 section "Host validation"
 

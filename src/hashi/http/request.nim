@@ -160,8 +160,9 @@ proc parseField(data: string; a: Natural; b: int; h: var Header): bool =
   ## Parse the field line `data[a ..< b]`. RFC 9112 §5:
   ## `field-name ":" OWS field-value OWS`, where field-name is a token
   ## (RFC 9110 §5.6.2: 1*tchar) — so no whitespace (smuggling defense) and no
-  ## other non-tchar bytes are permitted before the colon. Returns false on
-  ## a malformed line.
+  ## other non-tchar bytes are permitted before the colon. The field value
+  ## holds no control byte but HTAB (RFC 9110 §5.5), so no NUL and no bare
+  ## CR or LF. Returns false on a malformed line.
   result = false
   let colon = if b > a: find(data, ':', a, b - 1) else: -1
   if colon <= a:
@@ -172,6 +173,10 @@ proc parseField(data: string; a: Natural; b: int; h: var Header): bool =
   var ve = b
   while vs < ve and isOWS(data[vs]): inc vs
   while ve > vs and isOWS(data[ve-1]): dec ve
+  for i in vs ..< ve:
+    let c = data[i]
+    if (c < ' ' and c != '\t') or c == '\x7F':
+      return false                    # a control byte in the field value
   h = Header(name: substr(data, a, colon - 1), value: substr(data, vs, ve - 1))
   result = true
 
