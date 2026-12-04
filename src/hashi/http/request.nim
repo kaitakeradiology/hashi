@@ -698,6 +698,48 @@ proc hexVal(c: char): int =
   if c >= 'A' and c <= 'F': return c.ord - 'A'.ord + 10
   result = -1
 
+proc hasLf(data: string; start: int): bool =
+  for i in start ..< data.len:
+    if data[i] == '\n': return true
+  result = false
+
+proc chunkExtOk(data: string; a, b: int): bool =
+  ## Whether `data[a ..< b]`, what follows a chunk-size on its line, is a
+  ## chunk-ext (RFC 9112 §7.1.1):
+  ##   chunk-ext = *( BWS ";" BWS chunk-ext-name [ BWS "=" BWS chunk-ext-val ] )
+  ## with a token name and a token or quoted-string value.
+  var i = a
+  while i < b:
+    while i < b and isOWS(data[i]): inc i
+    if i >= b or data[i] != ';': return false
+    inc i
+    while i < b and isOWS(data[i]): inc i
+    let nameStart = i
+    while i < b and isTchar(data[i]): inc i
+    if i == nameStart: return false       # no extension name
+    var j = i
+    while j < b and isOWS(data[j]): inc j
+    if j < b and data[j] == '=':
+      i = j + 1
+      while i < b and isOWS(data[i]): inc i
+      if i < b and data[i] == '"':
+        inc i
+        var closed = false
+        while i < b and not closed:
+          let c = data[i]
+          if c == '"': closed = true
+          elif c == '\\':
+            inc i                         # quoted-pair
+            if i >= b or (data[i] < ' ' and data[i] != '\t') or data[i] == '\x7F': return false
+          elif (c < ' ' and c != '\t') or c == '\x7F': return false
+          inc i
+        if not closed: return false
+      else:
+        let valStart = i
+        while i < b and isTchar(data[i]): inc i
+        if i == valStart: return false    # no extension value
+  result = true
+
 proc decodeChunked*(data: string; start: int; body: var string;
                     maxBody = MaxBodySize): (ParseStatus, int) =
   ## Decode a chunked body from `data[start ..]` (RFC 9112 §7.1):
@@ -711,19 +753,24 @@ proc decodeChunked*(data: string; start: int; body: var string;
   ## to (exclusive) the first chunk it could not complete — calling again
   ## at `start + k` continues exactly there. `(psError, 0)` if malformed;
   ## `body` may then hold the prefix decoded so far. chunk-ext and trailer
-  ## fields are skipped (not surfaced).
+  ## fields are checked against their grammar and then skipped (not
+  ## surfaced). Lines end in CRLF: a bare LF where a line should end is
+  ## `psError`, never a wait for more bytes.
   var pos = start
   while true:
     let lineEnd = findCrlf(data, pos)
     if lineEnd < 0:
+      if hasLf(data, pos):
+        return (psError, 0)               # a bare LF ends no line
       return (psIncomplete, pos - start)  # size line not fully here yet
-    # chunk-size = 1*HEXDIG, up to ';' (chunk-ext) or CRLF
+    # chunk-size = 1*HEXDIG, up to the chunk-ext or CRLF
     var size = 0
     var k = pos
     var any = false
-    while k < lineEnd and data[k] != ';':
+    while k < lineEnd:
       let v = hexVal(data[k])
       if v < 0:
+        if any and chunkExtOk(data, k, lineEnd): break
         return (psError, 0)
       size = size * 16 + v
       if size > maxBody:
@@ -735,13 +782,18 @@ proc decodeChunked*(data: string; start: int; body: var string;
     if size == 0:
       # last-chunk: report up to its size line so a resume re-parses the
       # last-chunk and trailer section; the already-decoded body is untouched.
-      var tpos = lineEnd + 2
+      var tpos: Natural = lineEnd + 2
       while true:
         let tEnd = findCrlf(data, tpos)
         if tEnd < 0:
+          if hasLf(data, tpos):
+            return (psError, 0)           # a bare LF ends no line
           return (psIncomplete, pos - start)
         if tEnd == tpos:                  # empty line ends the trailers
           return (psOk, tEnd + 2 - start)
+        var field = default(Header)
+        if not parseField(data, tpos, tEnd, field):
+          return (psError, 0)             # a trailer line that is no field
         tpos = tEnd + 2                   # skip a trailer field line
     else:
       if body.len + size > maxBody:

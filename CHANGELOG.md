@@ -106,6 +106,13 @@ notes.
   but HTAB was passed to the handler as it came, so a proxy in front that
   read such a line differently could disagree with the server about where
   a field ends.
+- A chunked request body is held to its grammar (RFC 9112 section 7.1). A
+  chunk extension was skipped unread, so `5;`, an extension name that is
+  no token, and a NUL or bare CR in an extension were all accepted; a
+  trailer line was skipped whatever it held. Each is now answered 400.
+  And a bare LF where a chunk-size line or the trailer section should end
+  left the server waiting for a CRLF until the body deadline: it is now
+  answered 400 at once.
 
 ## [0.2.3] - 2026-12-01
 
