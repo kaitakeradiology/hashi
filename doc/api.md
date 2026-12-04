@@ -237,7 +237,7 @@ copies come on top, so set the budget to well under the memory the process
 may use. `inflightBytes` and `overBudgetTotal` report the total and the
 connections ended.
 
-**Lingering close.** A 413, 431, 426, 403 or 503 (and a before-middleware
+**Lingering close.** A 413, 431, 414, 501, 417, 426, 403 or 503 (and a before-middleware
 claim on a request whose body has not all arrived, or on a WebSocket
 upgrade or stream request when the client has sent more than the request) can reach a client that is still sending. Closing
 at once with its bytes unread makes the kernel answer with a reset, which

@@ -109,6 +109,19 @@ proc run() {.passive.} =
     check startsWith(got, "HTTP/1.1 400"), "OPTIONS *x is answered 400 (" & substr(got, 0, 11) & ")"
     got = ask("OPTIONS /hi HTTP/1.1\r\nHost: localhost\r\n\r\n", closed)
     check endsWith(got, "routed"), "OPTIONS on a path is still routed"
+
+  section "a request line too long to read"
+  block:
+    var got = ask(repeat('A', 3000), closed)
+    check startsWith(got, "HTTP/1.1 501"), "a method with no end in sight: 501 (" & substr(got, 0, 11) & ")"
+    check find(got, "Connection: close") > 0 and closed, "and the connection closed"
+    got = ask("GET /" & repeat('a', 3000), closed)
+    check startsWith(got, "HTTP/1.1 414"), "a request-target with no end in sight: 414 (" & substr(got, 0, 11) & ")"
+    check find(got, "Connection: close") > 0 and closed, "and the connection closed"
+    got = ask("GET /hi HTTP/1.1\r\nHost: localhost\r\nX-Long: " & repeat('a', 3000), closed)
+    check startsWith(got, "HTTP/1.1 431"), "a header section too long is still 431 (" & substr(got, 0, 11) & ")"
+    got = ask("GET /" & repeat('a', 3000) & " HTTP/1.1\r\nHost: localhost\r\n\r\n", closed)
+    check startsWith(got, "HTTP/1.1 414"), "a whole request with a target over the limit: 414 (" & substr(got, 0, 11) & ")"
   finish()
 
 proc hi(req: Request): Response {.nimcall, raises.} =

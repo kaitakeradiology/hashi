@@ -127,6 +127,11 @@ notes.
   a valid request-target for OPTIONS. It passes the before-middleware
   with `req.target` of `*` and the after-middleware; no route or handler
   sees it. Any other method with `*` is still answered 400.
+- A request line longer than `maxRequestHead` is answered by what is too
+  long (RFC 9112 section 3): 501 when the limit falls inside the method,
+  414 when it falls inside the request-target. Both were answered 431,
+  which names the header fields. A header section over the limit whose
+  request line fits is still 431.
 
 ## [0.2.3] - 2026-12-01
 

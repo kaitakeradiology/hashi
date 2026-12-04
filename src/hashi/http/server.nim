@@ -296,6 +296,8 @@ type
     hoOk        ## `c.req` holds a complete head
     hoClosed    ## the peer went away
     hoTooBig    ## the head, through its CRLFCRLF, exceeds `maxRequestHead` bytes
+    hoLongMethod  ## as `hoTooBig`, and those bytes do not reach the end of the method
+    hoLongTarget  ## as `hoTooBig`, and those bytes do not reach the end of the request-target
     hoBad       ## malformed
     hoMore      ## incomplete, and nothing more has arrived yet
 
@@ -412,11 +414,11 @@ proc waitFill(c: Conn): int {.passive.} =
     appendBytes(c.acc, addr c.rbuf[0], result)
 
 proc lingersAfter(status: int): bool =
-  ## The rejections a client may still be sending into: a body or head over
-  ## its cap, a body cut short at `maxInflightBytes`, a request on a
+  ## The rejections a client may still be sending into: a body, head, method
+  ## or request-target over its cap, a body cut short at `maxInflightBytes`, a request on a
   ## WebSocket-only listener, a refused origin, an expectation not met.
   status == 413 or status == 431 or status == 426 or status == 403 or status == 503 or
-    status == 417
+    status == 417 or status == 414 or status == 501
 
 proc sendAll(c: Conn; data: string): bool {.passive.} =
   ## Write all of `data` to the client, encrypted on a TLS connection.
@@ -431,7 +433,7 @@ proc sendAll(c: Conn; data: string): bool {.passive.} =
 proc reject(c: Conn; status: int) {.passive.} =
   ## Answer `status` with an empty body and `Connection: close`; the caller
   ## ends the connection. Once the whole response is written, a 413, 431,
-  ## 426, 403, 503 or 417 marks the connection to linger; a 400 does not, since the
+  ## 414, 501, 426, 403, 503 or 417 marks the connection to linger; a 400 does not, since the
   ## client's framing is already in doubt.
   if sendAll(c, serialize(newResponse(status), closing = true)) and lingersAfter(status):
     c.linger = true
@@ -440,6 +442,17 @@ proc sentMore(c: Conn; consumed: int): bool =
   ## Whether the client sent more than the `consumed` bytes of its request:
   ## they are buffered, or waiting on the socket.
   c.acc.len > consumed or hasPendingInput(c.fd)
+
+proc tooBig(acc: string; cap: int): HeadOutcome =
+  ## Which part of a header section over `cap` bytes is too long: the method
+  ## or the request-target when the first `cap` bytes end inside it, else
+  ## the section as a whole.
+  var spaces = 0
+  for i in 0 ..< min(acc.len, cap):
+    if acc[i] == ' ': inc spaces
+    elif acc[i] == '\n': return hoTooBig    # the request line fits
+    if spaces == 2: return hoTooBig
+  result = if spaces == 0: hoLongMethod else: hoLongTarget
 
 proc headNow(c: Conn): HeadOutcome =
   ## Parse a request head into `c.req` from what `c.acc` holds and what has
@@ -458,12 +471,12 @@ proc headNow(c: Conn): HeadOutcome =
   case st
   of psOk:
     if c.req.headBytes > cap:
-      result = hoTooBig
+      result = tooBig(c.acc, cap)
     else:
       c.bodyPos = c.req.headBytes      # the chunked decode resumes past the head
       result = hoOk
   of psError: result = hoBad
-  of psIncomplete: result = hoTooBig
+  of psIncomplete: result = tooBig(c.acc, cap)
 
 proc awaitHead(c: Conn): HeadOutcome {.passive.} =
   ## `headNow`, waiting on the ring while the head is incomplete: a full head
@@ -901,6 +914,8 @@ proc handleConn(fd: cint; extraIdx: int) {.passive.} =
     case ho
     of hoClosed, hoMore: discard     # awaitHead never answers hoMore
     of hoTooBig: reject(c, 431)
+    of hoLongMethod: reject(c, 501)
+    of hoLongTarget: reject(c, 414)
     of hoBad: reject(c, 400)
     of hoOk:
       let ip = if viaProxy: clientIp(c.req, c.peer) else: peerIp

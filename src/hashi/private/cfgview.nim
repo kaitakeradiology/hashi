@@ -27,7 +27,9 @@ type
                            ## CRLFCRLF; exceeded → 431. A malformed head is 400
                            ## when its CRLFCRLF arrives by the read that crosses
                            ## the cap; past that the driver stops reading and
-                           ## answers 431. Must be positive.
+                           ## answers 431. When the cap falls inside the
+                           ## method the answer is 501, and inside the
+                           ## request-target 414. Must be positive.
     maxBodySize*: int      ## Max request body (Content-Length and chunked); exceeded → 413/400.
                            ## `bodyLimit` (`hashi/http/server`) sets another for
                            ## the paths a pattern matches.
@@ -93,7 +95,7 @@ type
                              ## 1..`MaxKeepalivePollMs` (<= 0 means the max).
                              ## Lowered only by tests that measure the timer heap.
     # Lingering close after a rejection the client may still be sending into
-    # (413, 431, 426, 403, and a claimed upgrade or SSE request with bytes
+    # (413, 431, 414, 501, 417, 426, 403, and a claimed upgrade or SSE request with bytes
     # behind it): the driver half-closes, then reads and discards so the
     # close is not a reset that loses the response. See `handleConn` in
     # `hashi/http/server`; `lingeringNow` in `hashi/http/connreg` counts
