@@ -48,6 +48,13 @@ notes.
   size. `maxBodySize` can now be small, with the upload paths alone
   allowed more. The first registered pattern that matches decides, for
   every method; `bodyLimitFor(target)` reports the limit for a target.
+- `Expect: 100-continue` is answered (RFC 9110 section 10.1.1). The
+  header was ignored, so a client that sent it, as curl does with a large
+  upload, waited out its own timeout, a second for curl, before sending
+  the body. The server now answers `100 Continue` once the
+  before-middleware has passed the request and its length is within the
+  limit; a request that is refused or too large gets the final status and
+  its body is never sent. Any other `Expect` is answered 417.
 - `ServerConfig.maxConnections`: the most connections open at once, on
   every listener. The default, 0, is seven eighths of the soft
   `RLIMIT_NOFILE`. `connectionsNow`, `evictedTotal` and `refusedTotal`

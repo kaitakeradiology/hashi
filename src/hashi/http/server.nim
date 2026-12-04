@@ -307,6 +307,7 @@ type
     boBusy      ## still arriving with the in-flight total at `maxInflightBytes`
     boSlow      ## still arriving at its deadline (`bodyTimeoutMs`)
     boRefused   ## not read: the pre-dispatch middleware answered the request
+    boUnmet     ## not read: an `Expect` other than `100-continue`
     boMore      ## incomplete, and nothing more has arrived yet
 
 when defined(hashiTls):
@@ -413,8 +414,9 @@ proc waitFill(c: Conn): int {.passive.} =
 proc lingersAfter(status: int): bool =
   ## The rejections a client may still be sending into: a body or head over
   ## its cap, a body cut short at `maxInflightBytes`, a request on a
-  ## WebSocket-only listener, a refused origin.
-  status == 413 or status == 431 or status == 426 or status == 403 or status == 503
+  ## WebSocket-only listener, a refused origin, an expectation not met.
+  status == 413 or status == 431 or status == 426 or status == 403 or status == 503 or
+    status == 417
 
 proc sendAll(c: Conn; data: string): bool {.passive.} =
   ## Write all of `data` to the client, encrypted on a TLS connection.
@@ -429,7 +431,7 @@ proc sendAll(c: Conn; data: string): bool {.passive.} =
 proc reject(c: Conn; status: int) {.passive.} =
   ## Answer `status` with an empty body and `Connection: close`; the caller
   ## ends the connection. Once the whole response is written, a 413, 431,
-  ## 426, 403 or 503 marks the connection to linger; a 400 does not, since the
+  ## 426, 403, 503 or 417 marks the connection to linger; a 400 does not, since the
   ## client's framing is already in doubt.
   if sendAll(c, serialize(newResponse(status), closing = true)) and lingersAfter(status):
     c.linger = true
@@ -923,7 +925,18 @@ proc handleConn(fd: cint; extraIdx: int) {.passive.} =
         let refusal = if routerView()[].before.len > 0 or asyncBeforeMiddlewareCount() > 0: gate(c.req)
                       else: none[Response]()
         if refusal.isNone:
-          bo = bodyNow(c, need)
+          let expect = header(c.req, "Expect")
+          if expect.len == 0 or c.req.version == Http10:
+            bo = bodyNow(c, need)    # an HTTP/1.0 expectation is ignored (RFC 9110 10.1.1)
+          elif toLowerAscii(expect) != "100-continue":
+            bo = boUnmet
+          else:
+            bo = bodyNow(c, need)
+            # The client is waiting for leave to send: give it once the body
+            # is known to be wanted, unless some of it came anyway.
+            if bo == boMore and c.acc.len == c.req.headBytes and
+               not sendAll(c, "HTTP/1.1 100 Continue\r\n\r\n"):
+              bo = boClosed
           if bo == boMore: bo = awaitBody(c, need)
         else:
           let resp = runAfter(routerView()[], c.req, refusal.get(default(Response)))
@@ -945,6 +958,7 @@ proc handleConn(fd: cint; extraIdx: int) {.passive.} =
                         int((getMonoTime().ticks - c.req.startNanos) div 1000))
         case bo
         of boRefused: discard
+        of boUnmet: reject(c, 417)
         of boClosed, boMore: discard   # awaitBody never answers boMore
         of boBad: reject(c, 400)
         of boTooBig: reject(c, 413)

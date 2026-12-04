@@ -212,6 +212,14 @@ A `Content-Length` over the limit is answered 413 before the body is read.
 The before-middleware has already run by then, so a large limit is open
 only to the requests it passed.
 
+**Expect: 100-continue.** A client that sends it (curl does, with a large
+upload) waits for leave before sending the body. The server answers
+`100 Continue` once the before-middleware has passed the request and its
+`Content-Length` is within the limit, and the client then sends the body.
+A request that is refused or too large gets its final status instead, and
+the body is never sent. An HTTP/1.0 request's expectation is ignored, and
+an `Expect` with any other value is answered 417.
+
 **Memory budget.** `maxBodySize`, `maxWsMessage` and `maxWsPayload` bound
 one connection; `maxInflightBytes` (1 GiB) bounds what all of them hold
 unparsed at once: request bytes not yet handled and WebSocket messages
