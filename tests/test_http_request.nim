@@ -437,6 +437,9 @@ block:
     "a field as long as Connection is not Connection"
   f = facts("upgrade: websocket" & CRLF, st)
   check st == psOk and f.upgrade, "an Upgrade field, any case"
+  var r0 = default(Request)
+  st = parseRequestHead("GET / HTTP/1.0\r\nupgrade: websocket\r\n\r\n", r0, f)
+  check st == psOk and not f.upgrade, "an Upgrade field in an HTTP/1.0 request is ignored"
 
   # A reused HeadFacts holds only the latest head's facts.
   var r = default(Request)

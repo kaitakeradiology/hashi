@@ -90,7 +90,7 @@ type
     framing*: BodyInfo         ## What `bodyFraming` reports for the request.
     persistence*: Persistence  ## From the first `Connection` field whose
                                ## value is `close` or `keep-alive`.
-    upgrade*: bool             ## An `Upgrade` field is present.
+    upgrade*: bool             ## An `Upgrade` field is present, in an HTTP/1.1 request.
 
   Response* = object
     ## A response message, built by a `Handler` and turned into wire bytes by
@@ -458,6 +458,7 @@ proc parseRequestHead*(data: string; req: var Request; facts: var HeadFacts): Pa
   if hostCount > 1: return psError
   if version == Http11 and hostCount == 0: return psError
 
+  if version == Http10: facts.upgrade = false   # ignored (RFC 9110 §7.8)
   req.httpMethod = substr(data, 0, sp1 - 1)
   req.target = target
   req.version = version

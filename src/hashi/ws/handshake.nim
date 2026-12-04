@@ -26,7 +26,8 @@ proc listHasToken(v: string; token: string): bool =
 proc isWebSocketUpgrade*(req: Request): bool =
   ## A valid RFC 6455 §4.1 client opening handshake: GET, `Upgrade: websocket`,
   ## `Connection` list containing `upgrade`, version 13, and a key present.
-  result = req.httpMethod == "GET" and
+  ## Never an HTTP/1.0 request, whose `Upgrade` is ignored (RFC 9110 §7.8).
+  result = req.httpMethod == "GET" and req.version != Http10 and
            eqIgnoreCase(header(req, "Upgrade"), "websocket") and
            listHasToken(header(req, "Connection"), "upgrade") and
            header(req, "Sec-WebSocket-Version") == "13" and

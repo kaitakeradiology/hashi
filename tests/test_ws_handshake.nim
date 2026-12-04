@@ -88,4 +88,13 @@ block:
     Header(name: "Sec-WebSocket-Version", value: "13")], meth = "POST")
   check not isWebSocketUpgrade(r), "non-GET rejected"
 
+block:
+  var r = upgradeReq(@[
+    Header(name: "Upgrade", value: "websocket"),
+    Header(name: "Connection", value: "Upgrade"),
+    Header(name: "Sec-WebSocket-Key", value: "x"),
+    Header(name: "Sec-WebSocket-Version", value: "13")])
+  r.version = Http10
+  check not isWebSocketUpgrade(r), "an HTTP/1.0 request is no upgrade (RFC 9110 7.8)"
+
 finish()

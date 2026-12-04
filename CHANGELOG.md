@@ -118,6 +118,10 @@ notes.
   (`user@host`), a path, whitespace or a comma-separated list was
   accepted, and a proxy and the server could then disagree about which
   host a request names.
+- An `Upgrade` field in an HTTP/1.0 request is ignored (RFC 9110 section
+  7.8). A WebSocket opening handshake sent as HTTP/1.0 was answered 101;
+  it is now served as the plain GET it is. `isWebSocketUpgrade` is false
+  for such a request.
 
 ## [0.2.3] - 2026-12-01
 
