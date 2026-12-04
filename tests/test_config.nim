@@ -42,6 +42,17 @@ block:
   check validateServerConfig(c).len > 0, "a negative headTimeoutMs is refused"
 block:
   var c = defaultServerConfig()
+  check c.bodyTimeoutMs == 30_000 and c.bodyMinRate == 1024, "a body deadline by default"
+  c.bodyTimeoutMs = 0
+  c.bodyMinRate = 0
+  check validateServerConfig(c).len == 0, "both may be 0"
+  c.bodyTimeoutMs = -1
+  check validateServerConfig(c).len > 0, "a negative bodyTimeoutMs is refused"
+  c.bodyTimeoutMs = 0
+  c.bodyMinRate = -1
+  check validateServerConfig(c).len > 0, "a negative bodyMinRate is refused"
+block:
+  var c = defaultServerConfig()
   c.maxConnections = -1
   check validateServerConfig(c).len > 0, "a negative maxConnections is refused"
 block:

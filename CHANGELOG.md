@@ -30,9 +30,17 @@ notes.
   for as long as it liked. Such a connection is now closed, without a
   response, when the section is still incomplete at the deadline. A TLS
   handshake has the same time from the client's first byte. A connection
-  waiting between requests is still under `idleTimeoutMs` alone, and a
-  request body is not timed. `headTimeoutsTotal` counts the connections
-  closed; 0 turns the deadline off.
+  waiting between requests is still under `idleTimeoutMs` alone.
+  `headTimeoutsTotal` counts the connections closed; 0 turns the deadline
+  off.
+- `ServerConfig.bodyTimeoutMs`, 30 s by default, and `bodyMinRate`, 1024
+  bytes a second: the time a request body may take to arrive after its
+  header section, extended by one second for every `bodyMinRate` bytes
+  received. A body sent a few bytes at a time was never reaped, for the
+  same reason. A body that keeps up the rate has as long as it needs; one
+  that does not has its connection closed without a response.
+  `bodyTimeoutsTotal` counts them; `bodyTimeoutMs` 0 turns the deadline
+  off, and `bodyMinRate` 0 makes it a fixed time.
 
 - `ServerConfig.maxConnections`: the most connections open at once, on
   every listener. The default, 0, is seven eighths of the soft

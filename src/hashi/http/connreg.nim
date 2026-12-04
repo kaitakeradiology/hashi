@@ -379,6 +379,18 @@ proc countHeadTimeout*() =
   ## at `headTimeoutMs`.
   discard atomicFetchAdd(gHeadTimeoutCount, 1'i64)
 
+var gBodyTimeoutCount: int64          ## Bodies that ran out of time, for `bodyTimeoutsTotal`.
+
+proc countBodyTimeout*() =
+  ## Record one connection closed at its body deadline.
+  discard atomicFetchAdd(gBodyTimeoutCount, 1'i64)
+
+proc bodyTimeoutsTotal*(): int64 =
+  ## Cumulative connections closed because a request body was still incomplete
+  ## at its deadline (`ServerConfig.bodyTimeoutMs`, `bodyMinRate`), since
+  ## boot (for app /metrics).
+  atomicLoad(gBodyTimeoutCount)
+
 proc headTimeoutsTotal*(): int64 =
   ## Cumulative connections ended because a request's header section (or a
   ## TLS handshake) was still incomplete `headTimeoutMs` after its first

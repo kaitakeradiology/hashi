@@ -55,8 +55,17 @@ type
                              ## the handshake likewise); 0 = off. `idleTimeoutMs`
                              ## measures silence, which a client sending a byte
                              ## now and then never shows; this bounds the whole.
+    bodyTimeoutMs*: int      ## Longest a request body may take to arrive once its
+                             ## header section has, extended by one second for
+                             ## every `bodyMinRate` bytes of it received; 0 = off.
+                             ## A connection whose body is still incomplete then
+                             ## is closed without a response.
+    bodyMinRate*: int        ## Bytes a second a body must keep up, on average, to
+                             ## go on past `bodyTimeoutMs`; 0 = `bodyTimeoutMs` is
+                             ## the whole time a body has, whatever its size.
     reapIntervalMs*: int     ## Reaper sweep period; 0 means 1000 while `idleTimeoutMs`,
-                             ## `headTimeoutMs` or `wsIdleTimeoutMs` is set.
+                             ## `headTimeoutMs`, `bodyTimeoutMs` or
+                             ## `wsIdleTimeoutMs` is set.
     maxConnections*: int     ## Most connections open at once, HTTP and WebSocket,
                              ## on every listener; 0 = seven eighths of the soft
                              ## `RLIMIT_NOFILE`, leaving the rest for the
@@ -123,6 +132,8 @@ proc defaultServerConfig*(): ServerConfig =
                         userTimeoutMs: 60_000,
                         idleTimeoutMs: 30_000,
                         headTimeoutMs: 30_000,
+                        bodyTimeoutMs: 30_000,
+                        bodyMinRate: 1024,
                         reapIntervalMs: 0,
                         maxConnections: 0,
                         maxInflightBytes: 1_073_741_824,
@@ -135,7 +146,7 @@ proc defaultServerConfig*(): ServerConfig =
 proc validateServerConfig*(c: ServerConfig): string =
   ## "" when `c` is usable, else a one-line reason. Refuses a
   ## `maxRequestHead` that is not positive, a negative `maxConnections`,
-  ## `maxInflightBytes`, `headTimeoutMs`,
+  ## `maxInflightBytes`, `headTimeoutMs`, `bodyTimeoutMs`, `bodyMinRate`,
   ## `wsPingIntervalMs` or `wsIdleTimeoutMs`, a `wsIdleTimeoutMs` under twice
   ## `wsPingIntervalMs` when both are set, a `lingerMs` outside
   ## 0..`MaxLingerMs`, and, while `lingerMs` is set, a `lingerIdleMs` that is
@@ -147,6 +158,10 @@ proc validateServerConfig*(c: ServerConfig): string =
     result = "maxConnections must not be negative (got " & $c.maxConnections & ")"
   elif c.maxInflightBytes < 0:
     result = "maxInflightBytes must not be negative (got " & $c.maxInflightBytes & ")"
+  elif c.bodyTimeoutMs < 0:
+    result = "bodyTimeoutMs must not be negative (got " & $c.bodyTimeoutMs & ")"
+  elif c.bodyMinRate < 0:
+    result = "bodyMinRate must not be negative (got " & $c.bodyMinRate & ")"
   elif c.headTimeoutMs < 0:
     result = "headTimeoutMs must not be negative (got " & $c.headTimeoutMs & ")"
   elif c.wsPingIntervalMs < 0:

@@ -165,7 +165,13 @@ connection that sends a byte now and then; `headTimeoutMs` (30 s) counts
 from the first byte of a request's header section, or of a TLS handshake,
 and closes the connection without a response when the section is still
 incomplete. `headTimeoutsTotal` (`hashi/http/connreg`) counts these. A
-connection waiting between requests and a request body are not under it. Writes are never timed by the
+request body has `bodyTimeoutMs` (30 s) from the end of its header section,
+plus one second for every `bodyMinRate` (1024) bytes of it that have
+arrived: a body that keeps up that rate has as long as it needs, and one
+that does not has its connection closed without a response, counted by
+`bodyTimeoutsTotal`. With `bodyMinRate` 0 the time is fixed whatever the
+size. A connection waiting between requests is under `idleTimeoutMs` alone.
+Writes are never timed by the
 application; a stalled peer on the write side is the kernel's job via
 `TCP_USER_TIMEOUT` (60 s by default). `serve` exits 1 on a config
 `validateServerConfig` rejects, and on a trusted-proxy entry

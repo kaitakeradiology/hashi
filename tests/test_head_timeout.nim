@@ -138,7 +138,7 @@ proc run() {.passive.} =
     check startsWith(again, "HTTP/1.1 200"), "the next request on it is served"
     discard cClose(fd)
 
-  section "a body is not timed"
+  section "a body is not under the header deadline"
   block:
     let fd = dial(gPort)
     discard writeAll(fd, "POST /ok HTTP/1.1\r\nHost: localhost\r\nContent-Length: 20\r\n\r\n")
