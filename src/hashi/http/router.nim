@@ -132,6 +132,15 @@ proc tryMatch(pattern: seq[string]; t: string; pe: int; caps: var seq[Capture]):
     i = i + 1
     pos = e
 
+proc pathMatches*(segs: seq[string]; target: string): bool =
+  ## Whether the path of `target` (what precedes its `?`) matches the
+  ## pattern whose segments are `segs` (see `splitSegments`), by the rules
+  ## routes are matched with. The same precondition on `target` as
+  ## `matchRoute`.
+  let q = find(target, '?')
+  var caps: seq[Capture] = @[]
+  result = tryMatch(segs, target, (if q < 0: target.len else: q), caps)
+
 proc addRoute*(r: var Router; meth, path: string; h: Handler) =
   ## Register `h` for `meth path`. First registration wins on a match (see
   ## `matchRoute`), so order is significant — register specific routes before

@@ -29,6 +29,8 @@ type
                            ## the cap; past that the driver stops reading and
                            ## answers 431. Must be positive.
     maxBodySize*: int      ## Max request body (Content-Length and chunked); exceeded → 413/400.
+                           ## `bodyLimit` (`hashi/http/server`) sets another for
+                           ## the paths a pattern matches.
     maxWsPayload*: int     ## Max single WebSocket frame payload; exceeded → protocol error.
     maxWsMessage*: int     ## Max assembled (fragmented) WebSocket message; exceeded → close 1009.
     tcpNoDelay*: bool      ## Disable Nagle on accepted sockets.

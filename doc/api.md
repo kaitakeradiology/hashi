@@ -197,6 +197,21 @@ them itself. Only when no connection is waiting on a read is a new one
 closed unserved, with one log line a second. `connectionsNow`,
 `evictedTotal` and `refusedTotal` (`hashi/http/connreg`) report all three.
 
+**Body limits by path.** `maxBodySize` (64 MiB) is the largest request
+body for any path. `bodyLimit(pattern, bytes)` sets another for the paths
+a route pattern matches, whatever the method; the first registered pattern
+that matches decides. So `maxBodySize` can be small and only the upload
+paths large:
+
+```nim
+cfg.maxBodySize = 1 shl 20
+bodyLimit("/upload/**", 512 shl 20)
+```
+
+A `Content-Length` over the limit is answered 413 before the body is read.
+The before-middleware has already run by then, so a large limit is open
+only to the requests it passed.
+
 **Memory budget.** `maxBodySize`, `maxWsMessage` and `maxWsPayload` bound
 one connection; `maxInflightBytes` (1 GiB) bounds what all of them hold
 unparsed at once: request bytes not yet handled and WebSocket messages

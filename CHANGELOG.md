@@ -42,6 +42,12 @@ notes.
   `bodyTimeoutsTotal` counts them; `bodyTimeoutMs` 0 turns the deadline
   off, and `bodyMinRate` 0 makes it a fixed time.
 
+- `bodyLimit(pattern, bytes)`: a request-body limit for the paths a route
+  pattern matches, in place of `maxBodySize`. One server-wide limit had to
+  be as large as the largest upload, so every path accepted a body of that
+  size. `maxBodySize` can now be small, with the upload paths alone
+  allowed more. The first registered pattern that matches decides, for
+  every method; `bodyLimitFor(target)` reports the limit for a target.
 - `ServerConfig.maxConnections`: the most connections open at once, on
   every listener. The default, 0, is seven eighths of the soft
   `RLIMIT_NOFILE`. `connectionsNow`, `evictedTotal` and `refusedTotal`

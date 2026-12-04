@@ -118,6 +118,33 @@ proc setAfterMiddleware*(m: seq[AfterMiddleware]) =
   ## Replace the whole post-dispatch chain.
   setAfter(edit(appRouter)[], m)
 
+type BodyLimit = object
+  segs: seq[string]      ## the path pattern, split
+  bytes: int
+
+var gBodyLimits: Frozen[seq[BodyLimit]]
+
+proc bodyLimit*(pattern: string; bytes: int) =
+  ## Let a request whose path matches `pattern` carry a body of at most
+  ## `bytes` bytes, in place of `ServerConfig.maxBodySize`, which stays
+  ## the limit for every path no pattern matches. `pattern` is a route
+  ## pattern (`/upload/:id`, `/files/**`) and applies to every method. The
+  ## first registered pattern that matches decides, so register the more
+  ## specific first. A limit may be above `maxBodySize` or below it: keep
+  ## `maxBodySize` small and raise it only where uploads are taken. A
+  ## negative `bytes` counts as 0. Call before `serve`.
+  edit(gBodyLimits)[].add BodyLimit(segs: splitSegments(pattern), bytes: max(bytes, 0))
+
+proc bodyLimitFor*(target: string): int =
+  ## The most body bytes a request for `target` may carry: the first
+  ## matching `bodyLimit`, else `ServerConfig.maxBodySize`.
+  let limits = view(gBodyLimits)
+  var i = 0
+  while i < limits[].len:
+    if pathMatches(limits[][i].segs, target): return limits[][i].bytes
+    inc i
+  result = serverConfigView()[].maxBodySize
+
 type AsyncHandler* = proc (req: Request): Opt[Response] {.passive.}
   ## A request handler that may suspend on outbound I/O without blocking the
   ## reactor. Registered handlers run after the pre-dispatch middleware and
@@ -253,6 +280,7 @@ type
     req: Request                ## the request being served
     facts: HeadFacts            ## what `req`'s header section says; set with it
     bodyPos: int                ## chunked body: bytes of `acc` already decoded
+    bodyMax: int                ## most body bytes this request may carry (`bodyLimitFor`)
     hb: HeadBuf                 ## each response's head, written in place
     linger: bool                ## end with a lingering close (see `handleConn`)
     inHead: bool                ## waiting for a header section (or the TLS handshake)
@@ -275,7 +303,7 @@ type
     boOk        ## `c.req.body` is filled; `need` is the request's total length
     boClosed
     boBad       ## ambiguous framing or a malformed chunked body
-    boTooBig    ## Content-Length over `maxBodySize`
+    boTooBig    ## Content-Length over the request's limit (`bodyLimitFor`)
     boBusy      ## still arriving with the in-flight total at `maxInflightBytes`
     boSlow      ## still arriving at its deadline (`bodyTimeoutMs`)
     boRefused   ## not read: the pre-dispatch middleware answered the request
@@ -477,7 +505,7 @@ proc bodyHere(c: Conn; need: var int): bool =
     if result: need = c.req.headBytes + bi.length
   of bkChunked:
     var dropped = ""
-    let cr = decodeChunked(c.acc, c.req.headBytes, dropped, serverConfigView()[].maxBodySize)
+    let cr = decodeChunked(c.acc, c.req.headBytes, dropped, c.bodyMax)
     result = cr[0] == psOk
     if result: need = c.req.headBytes + cr[1]
 
@@ -495,7 +523,7 @@ proc bodyNow(c: Conn; need: var int): BodyOutcome =
   of bkNone:
     result = boOk
   of bkLength:
-    if bi.length > serverConfigView()[].maxBodySize: return boTooBig
+    if bi.length > c.bodyMax: return boTooBig
     need = c.req.headBytes + bi.length
     while c.acc.len < need:
       let n = fillNow(c)
@@ -511,7 +539,7 @@ proc bodyNow(c: Conn; need: var int): BodyOutcome =
     var pos = c.bodyPos
     var done = false
     while not done:
-      let cr = decodeChunked(c.acc, pos, c.req.body, serverConfigView()[].maxBodySize)
+      let cr = decodeChunked(c.acc, pos, c.req.body, c.bodyMax)
       if cr[0] == psOk:
         need = pos + cr[1]
         result = boOk
@@ -884,6 +912,7 @@ proc handleConn(fd: cint; extraIdx: int) {.passive.} =
         reject(c, 426)
       else:
         c.req.startNanos = getMonoTime().ticks
+        c.bodyMax = bodyLimitFor(c.req.target)
         var need = 0
         var bo = boRefused
         let toStream = hasStreamHandler() and streamMatches(c.req)
