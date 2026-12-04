@@ -123,7 +123,14 @@ segments. See `canonicalTarget`.
 **Middleware.** `addBeforeMiddleware` runs before route matching; returning
 `some(resp)` short-circuits, and that response still passes through the
 after-chain. The before-chain runs for routes, SSE requests and WebSocket
-upgrades on the main listener, not on `addWsListener` listeners.
+upgrades on the main listener, not on `addWsListener` listeners. It runs
+as soon as the header section has arrived, before the request body is
+read, so `req.body` is empty there: a middleware decides from the request
+line and the header section, and a request it refuses never has its body
+buffered. When the refused request's body has already arrived whole it is
+discarded and the connection carries on; otherwise the response is sent
+with `Connection: close`. A stream predicate is asked at the same point
+and sees an empty body too.
 `addAfterMiddleware` sees every response, including errors, and is the
 place for security headers. Middleware must not raise.
 
@@ -204,9 +211,9 @@ copies come on top, so set the budget to well under the memory the process
 may use. `inflightBytes` and `overBudgetTotal` report the total and the
 connections ended.
 
-**Lingering close.** A 413, 431, 426 or 403 (and a before-middleware
-claim on a WebSocket upgrade or SSE request, when the client has sent
-more than the request) can reach a client that is still sending. Closing
+**Lingering close.** A 413, 431, 426, 403 or 503 (and a before-middleware
+claim on a request whose body has not all arrived, or on a WebSocket
+upgrade or stream request when the client has sent more than the request) can reach a client that is still sending. Closing
 at once with its bytes unread makes the kernel answer with a reset, which
 can destroy the response before the client reads it. So once the response
 is written the driver shuts down its write side, then reads and discards

@@ -22,7 +22,8 @@ type
     ## returns.
 
   SseMatch* = proc(req: Request): bool {.nimcall.}
-    ## Predicate selecting the requests served as SSE streams.
+    ## Predicate selecting the requests served as SSE streams. Asked before
+    ## the request body is read: `req.body` is empty.
 
 var gSseHandler: Frozen[nil SseHandler]   # unset until `setSseHandler`
 var gSseMatch: Frozen[nil SseMatch]

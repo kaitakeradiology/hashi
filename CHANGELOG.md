@@ -49,6 +49,16 @@ notes.
 
 ### Changed
 
+- **Breaking:** the before-middleware, synchronous and passive, runs
+  before the request body is read, and `req.body` is empty in it. The body
+  used to be read first, up to `maxBodySize`, so a client the middleware
+  was about to refuse could make the server buffer a whole body. A
+  middleware that read the body must move that check into its handlers.
+  A refused request whose body has already arrived whole is answered and
+  the connection carries on; otherwise the response is sent with
+  `Connection: close` and the connection lingers. A stream or SSE
+  predicate is asked at the same point and sees an empty body; a refused
+  stream request closes the connection as before.
 - The connection limit no longer depends on fd numbers, and reaching it no
   longer shuts new clients out. The deadline table had 8192 slots indexed
   by fd, so a connection whose fd was 8192 or above was closed as soon as

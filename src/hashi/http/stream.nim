@@ -54,7 +54,8 @@ type
     ## the middleware; the driver ends the connection when it returns.
 
   StreamMatch* = proc(req: Request): bool {.nimcall.}
-    ## Predicate selecting the requests served as streams.
+    ## Predicate selecting the requests served as streams. Asked before the
+    ## request body is read: `req.body` is empty.
 
   Taken = enum
     tkRefused     ## not accepted

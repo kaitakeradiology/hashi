@@ -98,8 +98,11 @@ proc addBeforeMiddleware*(m: BeforeMiddleware) =
   ## Append a pre-dispatch middleware. See `hashi/http/router`. The chain
   ## runs for routes, SSE requests and WebSocket upgrades on the main
   ## listener, where a claim refuses the upgrade; it does not run on
-  ## `addWsListener` listeners. A middleware that has to wait on I/O belongs
-  ## in `addAsyncBeforeMiddleware`.
+  ## `addWsListener` listeners. It runs before the request body is read, so
+  ## `req.body` is empty: a claim is answered without the body ever being
+  ## buffered, and closes the connection unless the whole body had already
+  ## arrived. A middleware that has to wait on I/O belongs in
+  ## `addAsyncBeforeMiddleware`.
   addBefore(edit(appRouter)[], m)
 
 proc addAfterMiddleware*(m: AfterMiddleware) =
@@ -275,6 +278,7 @@ type
     boTooBig    ## Content-Length over `maxBodySize`
     boBusy      ## still arriving with the in-flight total at `maxInflightBytes`
     boSlow      ## still arriving at its deadline (`bodyTimeoutMs`)
+    boRefused   ## not read: the pre-dispatch middleware answered the request
     boMore      ## incomplete, and nothing more has arrived yet
 
 when defined(hashiTls):
@@ -455,6 +459,28 @@ proc bodyOverBudget(c: Conn): bool =
   result = overBudget(c.acc.len, cfg[].maxInflightBytes,
                       max(InflightShare, cfg[].maxRequestHead))
 
+proc bodyHere(c: Conn; need: var int): bool =
+  ## Whether the whole body `c.req`'s headers frame is already in `c.acc`,
+  ## without reading the socket. `need` becomes how many bytes of `c.acc`
+  ## the whole request occupies. For a request that is refused before its
+  ## body is read: a body that is here can be dropped and the connection
+  ## kept.
+  let bi = c.facts.framing
+  need = c.req.headBytes
+  case bi.kind
+  of bkError:
+    result = false
+  of bkNone:
+    result = true
+  of bkLength:
+    result = bi.length <= c.acc.len - c.req.headBytes
+    if result: need = c.req.headBytes + bi.length
+  of bkChunked:
+    var dropped = ""
+    let cr = decodeChunked(c.acc, c.req.headBytes, dropped, serverConfigView()[].maxBodySize)
+    result = cr[0] == psOk
+    if result: need = c.req.headBytes + cr[1]
+
 proc bodyNow(c: Conn; need: var int): BodyOutcome =
   ## Decode the body `c.req`'s headers frame into `c.req.body` from what
   ## `c.acc` holds and what has already arrived; `boMore` when it is
@@ -559,12 +585,10 @@ proc gate(req: var Request): Opt[Response] {.passive.} =
     inc i
 
 proc dispatchAsync(req: var Request): Response {.passive.} =
-  ## The passive request pipeline: pre-dispatch middleware, then the registered
-  ## passive handlers in order, then synchronous route dispatch if none claimed
-  ## the request, then post-dispatch middleware. Mirrors `router.dispatchFull`.
-  let sc = gate(req)
-  if sc.isSome:
-    return runAfter(routerView()[], req, sc.get(default(Response)))
+  ## The passive request pipeline for a request the pre-dispatch middleware
+  ## has passed: the registered passive handlers in order, then synchronous
+  ## route dispatch if none claimed the request, then post-dispatch
+  ## middleware.
   let chain = view(gAsync)
   var i = 0
   while i < chain[].len:
@@ -668,14 +692,15 @@ proc sendNow(c: Conn; resp: Response; httpMethod: string; closing: bool;
     result = 0
 
 proc respond(c: Conn; req: Request; ip: string; closing: bool): bool {.passive.} =
-  ## Dispatch one ordinary request and write its response, timed from
+  ## Dispatch one ordinary request, which the pre-dispatch middleware has
+  ## passed, and write its response, timed from
   ## `req.startNanos` for the access log. `closing` is whether the connection ends after it.
   ## False when the peer is gone.
   var resp = default(Response)
-  if hasAsyncHandler() or asyncBeforeMiddlewareCount() > 0:
+  if hasAsyncHandler():
     resp = dispatchAsync(c.req)
   else:
-    resp = route(routerView()[], c.req)
+    resp = routeGated(routerView()[], c.req)
   var rest = ""
   let st = sendNow(c, resp, req.httpMethod, closing, rest)
   result = if st == 0: writeAll(c.fd, rest) else: st > 0
@@ -698,25 +723,14 @@ proc handOver(c: Conn; req: Request; raw: bool) {.passive.} =
     h(req, s)
     streamEnd(s)
 
-proc serveStream(c: Conn; req: Request; ip: string; need: int; raw: bool) {.passive.} =
-  ## Hand a matching request to the stream handler, or with `raw` to the
-  ## SSE handler. The pre-dispatch middleware still runs, so the endpoint is
-  ## gated like any route; a claim is a rejection, sent with
-  ## `Connection: close`, which lingers when the client sent more than the
-  ## request's `need` bytes. Otherwise the handler owns the connection until
-  ## it returns.
-  let t0 = getMonoTime()
-  let sc = gate(c.req)
-  if sc.isSome:
-    let resp = runAfter(routerView()[], req, sc.get(default(Response)))
-    if sendAll(c, serialize(resp, req.httpMethod, closing = true)) and
-       sentMore(c, need):
-      c.linger = true
-    accessLog(ip, resp.status, req.httpMethod, req.target, int((getMonoTime() - t0).inMicroseconds))
-  else:
-    # Logged as 200 at handoff: a stream has no single end status.
-    accessLog(ip, 200, req.httpMethod, req.target, int((getMonoTime() - t0).inMicroseconds))
-    handOver(c, c.req, raw)   # with what the middleware attached
+proc serveStream(c: Conn; req: Request; ip: string; raw: bool) {.passive.} =
+  ## Hand a matching request, which the pre-dispatch middleware has passed,
+  ## to the stream handler, or with `raw` to the SSE handler. The handler
+  ## owns the connection until it returns.
+  # Logged as 200 at handoff: a stream has no single end status.
+  accessLog(ip, 200, req.httpMethod, req.target,
+            int((getMonoTime().ticks - req.startNanos) div 1000))
+  handOver(c, c.req, raw)   # with what the middleware attached
 
 const LingerReadBudget = 65536
   ## Most bytes a lingering connection discards per wake before it polls
@@ -869,10 +883,39 @@ proc handleConn(fd: cint; extraIdx: int) {.passive.} =
         log(info, ip & " ws-only: non-WebSocket " & c.req.httpMethod & " " & c.req.target & " → 426")
         reject(c, 426)
       else:
+        c.req.startNanos = getMonoTime().ticks
         var need = 0
-        var bo = bodyNow(c, need)
-        if bo == boMore: bo = awaitBody(c, need)
+        var bo = boRefused
+        let toStream = hasStreamHandler() and streamMatches(c.req)
+        let toSse = not toStream and hasSseHandler() and sseMatches(c.req)
+        let streaming = toStream or toSse
+        # The middleware decides on the request line and header section,
+        # before any of the body is read.
+        let refusal = if routerView()[].before.len > 0 or asyncBeforeMiddlewareCount() > 0: gate(c.req)
+                      else: none[Response]()
+        if refusal.isNone:
+          bo = bodyNow(c, need)
+          if bo == boMore: bo = awaitBody(c, need)
+        else:
+          let resp = runAfter(routerView()[], c.req, refusal.get(default(Response)))
+          # With the body already here the connection carries on past it;
+          # otherwise it ends, lingering for a client still sending. A
+          # refused stream request always ends it.
+          let whole = bodyHere(c, need)
+          let keep = whole and not streaming
+          let closing = not keep or shouldClose(c.facts, c.req.version)
+          if sendAll(c, serialize(resp, c.req.httpMethod, closing = closing)):
+            if keep:
+              dropPrefix(c.acc, need)
+              subInflight(need)
+              keepGoing = not closing
+            elif not whole or sentMore(c, need):
+              c.linger = true
+            if accessLogged(resp.status):
+              accessLog(ip, resp.status, c.req.httpMethod, c.req.target,
+                        int((getMonoTime().ticks - c.req.startNanos) div 1000))
         case bo
+        of boRefused: discard
         of boClosed, boMore: discard   # awaitBody never answers boMore
         of boBad: reject(c, 400)
         of boTooBig: reject(c, 413)
@@ -884,12 +927,9 @@ proc handleConn(fd: cint; extraIdx: int) {.passive.} =
                 $overBudgetTotal() & " ended so far)")
           reject(c, 503)
         of boOk:
-          c.req.startNanos = getMonoTime().ticks
           let closing = shouldClose(c.facts, c.req.version)
-          if hasStreamHandler() and streamMatches(c.req):
-            serveStream(c, c.req, ip, need, false)
-          elif hasSseHandler() and sseMatches(c.req):
-            serveStream(c, c.req, ip, need, true)
+          if streaming:
+            serveStream(c, c.req, ip, toSse)
           elif respond(c, c.req, ip, closing):
             # Consume this request's bytes; carry any pipelined leftover.
             dropPrefix(c.acc, need)

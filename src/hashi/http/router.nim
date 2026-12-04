@@ -45,7 +45,9 @@ type
     ## `{.raises.}`: a guard denies by *returning* a response, it doesn't raise.
     ## NB: runs before route matching, so it sees no `pathParams` (it has the raw
     ## `target`); use it for cross-cutting concerns (auth, rate-limit), not
-    ## per-route logic.
+    ## per-route logic. Under `serve` it also runs before the request body
+    ## is read, so `req.body` is empty: decide from the request line and the
+    ## header section.
 
   AfterMiddleware* = proc (req: Request; resp: Response): Response {.nimcall.}
     ## Runs after dispatch (or after a before-chain short-circuit), in
@@ -279,6 +281,13 @@ proc dispatchFull*(r: Router; req: Request): Response =
     result = runAfter(r, req, sc.get(default(Response)))
   else:
     result = runAfter(r, req, dispatch(r, req))
+
+proc routeGated*(r: Router; req: var Request): Response =
+  ## `route` for a request the before-chain has already passed: dispatch
+  ## and the after-chain. The connection driver runs the before-chain
+  ## itself, ahead of the request body (see `hashi/http/server`).
+  req.pathParams.setLen(0)
+  result = runAfter(r, req, dispatchIn(r, req))
 
 proc route*(r: Router; req: var Request): Response =
   ## `dispatchFull` for a request the caller owns: rather than copying the
