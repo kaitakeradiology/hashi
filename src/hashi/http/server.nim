@@ -727,7 +727,11 @@ proc respond(c: Conn; req: Request; ip: string; closing: bool): bool {.passive.}
   ## `req.startNanos` for the access log. `closing` is whether the connection ends after it.
   ## False when the peer is gone.
   var resp = default(Response)
-  if hasAsyncHandler():
+  if req.target == "*":
+    # `OPTIONS *` asks about the server, not a resource (RFC 9110 §9.3.7):
+    # no route or handler sees it.
+    resp = runAfter(routerView()[], c.req, newResponse(200))
+  elif hasAsyncHandler():
     resp = dispatchAsync(c.req)
   else:
     resp = routeGated(routerView()[], c.req)

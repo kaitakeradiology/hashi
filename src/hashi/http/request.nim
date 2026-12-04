@@ -242,8 +242,9 @@ proc canonicalTarget*(target: var string): bool =
   ## The path `P` is the target up to the first `?`; the query `Q` is the rest,
   ## from the `?` on.
   ##
-  ## - The target must start with `/` (origin-form). The asterisk form and,
-  ##   deliberately, the absolute form of RFC 9112 §3.2.2 are rejected.
+  ## - The target must start with `/` (origin-form). The asterisk form
+  ##   (which `parseRequestHead` accepts for OPTIONS without calling this)
+  ##   and, deliberately, the absolute form of RFC 9112 §3.2.2 are rejected.
   ## - `P` bytes are 0x21..0x7E except `#` and `\`; `Q` bytes are 0x21..0x7E
   ##   or 0x80..0xFF except `#`.
   ## - `P` of exactly `/` is kept. One trailing `/` after a non-empty segment
@@ -390,7 +391,8 @@ proc parseRequestHead*(data: string; req: var Request; facts: var HeadFacts): Pa
   ## invalid (bad method/target/version, malformed field line, etc.). On
   ## `psError`, `req.headers` may hold the fields parsed before the error.
   ## `req.target` is the target in `canonicalTarget` form; a target it
-  ## rejects is `psError`. `facts` is reset, and on `psOk` describes this
+  ## rejects is `psError`. The one exception is `*`, kept as it is for an
+  ## OPTIONS request and `psError` for any other method. `facts` is reset, and on `psOk` describes this
   ## head's fields.
   result = psError
   facts = default(HeadFacts)
@@ -420,7 +422,11 @@ proc parseRequestHead*(data: string; req: var Request; facts: var HeadFacts): Pa
   if not isTokenAt(data, 0, sp1) or version == HttpUnknown:
     return psError                     # method must be a token (§3.1)
   var target = substr(data, sp1 + 1, sp2 - 1)
-  if not canonicalTarget(target):
+  if target == "*":
+    # The asterisk form asks about the server as a whole, and only OPTIONS
+    # may use it (§3.2.4).
+    if sp1 != 7 or not startsWith(data, "OPTIONS"): return psError
+  elif not canonicalTarget(target):
     return psError                     # see `canonicalTarget`
 
   # Field block: lines between the request line and the CRLFCRLF (§5),

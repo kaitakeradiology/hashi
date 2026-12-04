@@ -104,9 +104,12 @@ the response with `newResponse(status, body)` and append to
 body for `HEAD` and bodyless statuses, and strips CR and LF from header
 values.
 
-**Request targets.** Only origin-form is accepted (`*` and absolute-form
-are refused, the latter a deliberate deviation from RFC 9112 §3.2.2), and
-the parser rewrites the target to one canonical form before anything sees
+**Request targets.** Only origin-form is routed. Absolute-form is refused,
+a deliberate deviation from RFC 9112 §3.2.2. The asterisk form is refused
+for every method but OPTIONS: `OPTIONS *` passes the before-middleware
+with `req.target` of `*`, and is then answered 200 with no content by the
+server itself, through the after-middleware and past every route and
+handler. For an origin-form target the parser rewrites the target to one canonical form before anything sees
 it: a single trailing `/` dropped, escaped unreserved bytes decoded, other
 escapes uppercased. Empty and dot segments (`//`, `.`, `..`, `%2e`),
 malformed escapes, an escaped `/`, `\`, NUL or control byte, a raw `\`,

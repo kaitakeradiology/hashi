@@ -152,6 +152,14 @@ block:
   let (st, r) = parse("GET / HTTP/1.1" & CRLF & "X-Test: a\tb \xE9\xFF" & CRLF & "Host: x" & CRLF & CRLF)
   check st == psOk and valueAt(r, 0) == "a\tb \xE9\xFF", "HTAB and obs-text in a field value kept"
 
+# The asterisk form is the target of OPTIONS alone (RFC 9112 §3.2.4).
+block:
+  let (st, r) = parse("OPTIONS * HTTP/1.1" & CRLF & "Host: x" & CRLF & CRLF)
+  check st == psOk and r.target == "*", "OPTIONS * accepted, its target kept"
+  for bad in ["GET * HTTP/1.1", "OPTIONS ** HTTP/1.1", "OPTIONS *?a HTTP/1.1", "options * HTTP/1.1"]:
+    let (st2, _) = parse(bad & CRLF & "Host: x" & CRLF & CRLF)
+    check st2 == psError, "rejected: " & bad
+
 # ── Host header (RFC 9112 §3.2) ────────────────────────────────────────
 section "Host validation"
 

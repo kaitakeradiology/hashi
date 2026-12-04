@@ -122,6 +122,11 @@ notes.
   7.8). A WebSocket opening handshake sent as HTTP/1.0 was answered 101;
   it is now served as the plain GET it is. `isWebSocketUpgrade` is false
   for such a request.
+- `OPTIONS *` is answered 200 with no content (RFC 9112 section 3.2.4).
+  The asterisk form was refused with 400 for every method, though it is
+  a valid request-target for OPTIONS. It passes the before-middleware
+  with `req.target` of `*` and the after-middleware; no route or handler
+  sees it. Any other method with `*` is still answered 400.
 
 ## [0.2.3] - 2026-12-01
 
