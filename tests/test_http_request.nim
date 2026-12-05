@@ -437,6 +437,11 @@ block:
     check st == psOk and f.framing.kind == bkError, "a Content-Length with a leading zero is an error: " & bad
   f = facts("Content-Length: 0" & CRLF, st)
   check st == psOk and f.framing.kind != bkError, "a Content-Length of 0 is not"
+  for bad in ["Content_Length: 99", "content_length: 1", "Transfer_Encoding: chunked", "TRANSFER_ENCODING: x"]:
+    discard facts(bad & CRLF, st)
+    check st == psError, "a framing field name spelt with an underscore is rejected: " & bad
+  discard facts("X_Custom: 1" & CRLF & "Content_Type: x" & CRLF, st)
+  check st == psOk, "any other name with an underscore is kept"
   f = facts("Connection: close" & CRLF, st)
   check st == psOk and f.persistence == cpClose, "Connection: close"
   f = facts("CONNECTION: Keep-Alive" & CRLF, st)

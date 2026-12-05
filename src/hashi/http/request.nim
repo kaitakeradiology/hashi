@@ -365,6 +365,20 @@ proc note(f: var FramingFields; h: Header) =
       else:
         f.teOther = true
 
+proc framingLookalike(name: string): bool =
+  ## Whether `name` is Content-Length or Transfer-Encoding spelt with an
+  ## underscore for the hyphen. It is a valid field name and frames
+  ## nothing here, but software that maps the two characters to one (CGI
+  ## variables do) would read it as the framing field.
+  result = false
+  let want = if name.len == 14: "content-length" else: "transfer-encoding"
+  if name.len == want.len:
+    var underscore = false
+    for i in 0 ..< name.len:
+      if name[i] == '_' and want[i] == '-': underscore = true
+      elif toLowerAscii(name[i]) != want[i]: return false
+    result = underscore
+
 proc framing(f: FramingFields): BodyInfo =
   ## The framing the noted fields give; see `bodyFraming`.
   # CL and TE together, or either appearing more than once: ambiguous → reject.
@@ -453,7 +467,9 @@ proc parseRequestHead*(data: string; req: var Request; facts: var HeadFacts): Pa
       if facts.persistence == cpDefault and eqIgnoreCase(h.name, "Connection"):
         if eqIgnoreCase(h.value, "close"): facts.persistence = cpClose
         elif eqIgnoreCase(h.value, "keep-alive"): facts.persistence = cpKeepAlive
-    of 14, 17: note(fr, h)
+    of 14, 17:
+      if framingLookalike(h.name): return psError
+      note(fr, h)
     else: discard
     req.headers.add h
     if fEnd < 0: break                 # the last field

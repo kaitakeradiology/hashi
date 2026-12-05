@@ -146,6 +146,11 @@ notes.
   client could make the server buffer and rescan megabytes of extension
   or trailer that it would then discard. Over the limit is answered 400,
   as soon as that many bytes have arrived.
+- `Content_Length` and `Transfer_Encoding`, the framing field names spelt
+  with an underscore, are answered 400. They are valid names and framed
+  nothing, but software behind the server that maps an underscore and a
+  hyphen to one character would read them as the framing fields. Other
+  names with an underscore are kept as before.
 
 ## [0.2.3] - 2026-12-01
 
