@@ -346,6 +346,80 @@ proc chunkedInPieces() {.passive.} =
   check statusOf(c.acc) == 200 and endsWith(c.acc, "hello world"), "echoed the body"
   check inflightBytes() == start, countMsg("after EOF", inflightBytes(), start)
 
+proc lengthInPieces() {.passive.} =
+  section "a fixed-length body arriving in separate writes"
+  let start = inflightBytes()
+  let c = newClient()
+  let body = filled(700, 'a') & filled(700, 'b') & filled(600, 'c')
+  let head = "POST /big HTTP/1.1\r\nHost: localhost\r\nContent-Length: " & $body.len & "\r\n\r\n"
+  send(c, head & substr(body, 0, 9))
+  let first = settle(start + int64(head.len + 10))
+  check first == start + int64(head.len + 10),
+        countMsg("with ten bytes of the body", first, start + int64(head.len + 10))
+  sleepMs(20)
+  send(c, substr(body, 10, 1399))
+  let mid = settle(start + int64(head.len + 1400))
+  check mid == start + int64(head.len + 1400),
+        countMsg("part-way through the body", mid, start + int64(head.len + 1400))
+  sleepMs(20)
+  send(c, substr(body, 1400))
+  finishClient(c)
+  check statusOf(c.acc) == 200 and endsWith(c.acc, "\r\n\r\n" & body), "echoed the body"
+  check inflightBytes() == start, countMsg("after EOF", inflightBytes(), start)
+
+proc lengthThenPipelined() {.passive.} =
+  section "the end of a fixed-length body and the next request in one write"
+  let start = inflightBytes()
+  let c = newClient()
+  let body = filled(900, 'p') & filled(900, 'q')
+  let head = "POST /big HTTP/1.1\r\nHost: localhost\r\nContent-Length: " & $body.len & "\r\n\r\n"
+  send(c, head)
+  sleepMs(20)
+  send(c, substr(body, 0, 899))
+  discard settle(start + int64(head.len + 900))
+  sleepMs(20)
+  # The server is waiting for the rest: this write holds it and a request.
+  send(c, substr(body, 900) & "GET /ok HTTP/1.1\r\nHost: localhost\r\n\r\n")
+  finishClient(c)
+  check countOf(c.acc, "HTTP/1.1 200") == 2, "both answered 200"
+  check countOf(c.acc, "\r\n\r\n" & body & "HTTP/1.1 200") == 1,
+        "the body echoed whole, without the request behind it"
+  check endsWith(c.acc, "\r\n\r\nok"), "the second request answered in turn"
+  check inflightBytes() == start, countMsg("after EOF", inflightBytes(), start)
+
+proc lengthAbandoned() {.passive.} =
+  section "a fixed-length body abandoned part-way"
+  let start = inflightBytes()
+  let c = newClient()
+  let head = "POST /big HTTP/1.1\r\nHost: localhost\r\nContent-Length: 2000\r\n\r\n"
+  send(c, head & filled(50, 'x'))
+  sleepMs(20)
+  send(c, filled(450, 'y'))
+  let mid = settle(start + int64(head.len + 500))
+  check mid == start + int64(head.len + 500),
+        countMsg("part-way through the body", mid, start + int64(head.len + 500))
+  finishClient(c)
+  check c.acc.len == 0, "no response to half a request"
+  check inflightBytes() == start, countMsg("after EOF", inflightBytes(), start)
+
+proc lengthLarge() {.passive.} =
+  section "a fixed-length body of many reads comes through whole"
+  let start = inflightBytes()
+  let c = newClient()
+  const total = 700_001
+  var body = newStringOfCap(total)
+  for i in 0 ..< total: body.add char(ord('!') + (i * 7 + i div 251) mod 90)
+  sendAll(c, "POST /large HTTP/1.1\r\nHost: localhost\r\nContent-Length: " & $total &
+             "\r\n\r\n" & body & "GET /ok HTTP/1.1\r\nHost: localhost\r\n\r\n")
+  check c.sendErr == 0, "every write was taken"
+  finishClient(c)
+  let at = find(c.acc, "\r\n\r\n")
+  check statusOf(c.acc) == 200 and at > 0, "answered 200"
+  check at > 0 and c.acc.len >= at + 4 + total and substr(c.acc, at + 4, at + 3 + total) == body,
+        "every byte echoed in place"
+  check endsWith(c.acc, "\r\n\r\nok"), "the request behind it answered in turn"
+  check inflightBytes() == start, countMsg("after EOF", inflightBytes(), start)
+
 proc answered(what, request: string; status: int) {.passive.} =
   section what
   let start = inflightBytes()
@@ -833,6 +907,10 @@ proc runAll() {.passive.} =
   plainRequest()
   pipelinedPair()
   chunkedInPieces()
+  lengthInPieces()
+  lengthThenPipelined()
+  lengthAbandoned()
+  lengthLarge()
   answered("a malformed request: 400",
            "GET /ok HTTP/1.1\r\nHost: localhost\r\nno colon here\r\n\r\ntrailing bytes", 400)
   answered("a body over maxBodySize: 413",
@@ -915,6 +993,10 @@ cfg.lingerMs = if gEqualsChildMode: LingerIdleMs else: LingerMs
 cfg.lingerIdleMs = LingerIdleMs
 get("/ok", ok)
 post("/echo", echoBody)
+post("/big", echoBody)
+bodyLimit("/big", 8192)     # the fixed-length scenarios outgrow one read
+post("/large", echoBody)
+bodyLimit("/large", 1024 * 1024)
 addBeforeMiddleware(denyGate)
 setSseHandler(isSse, sseNever)
 if not addWsListener(gWsPort, wsOnly, bindAddr = "127.0.0.1"):

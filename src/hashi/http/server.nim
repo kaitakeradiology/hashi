@@ -281,6 +281,10 @@ type
     facts: HeadFacts            ## what `req`'s header section says; set with it
     bodyPos: int                ## chunked body: bytes of `acc` already decoded
     bodyMax: int                ## most body bytes this request may carry (`bodyLimitFor`)
+    bodyWant: int               ## fixed-length body being read into `req.body`:
+                                ## the bytes still to come; else 0
+    bodyHeld: int               ## bytes in `req.body` counted in flight: those
+                                ## read there, not copied from `acc`
     hb: HeadBuf                 ## each response's head, written in place
     linger: bool                ## end with a lingering close (see `handleConn`)
     inHead: bool                ## waiting for a header section (or the TLS handshake)
@@ -334,15 +338,51 @@ when defined(hashiTls):
 else:
   template secure(c: Conn): bool = false
 
-proc fillNow(c: Conn): int =
-  ## Append to `c.acc` what has already arrived: `readNow`'s answer.
-  when defined(hashiTls):
-    result = if secure(c): tlsFillNow(c) else: readNow(c.fd, addr c.rbuf[0], c.rbuf.len)
-  else:
-    result = readNow(c.fd, addr c.rbuf[0], c.rbuf.len)
+const BodyRead = 256 * 1024
+  ## Most bytes of a body taken from the socket by one read.
+
+proc held(c: Conn): int {.inline.} =
+  ## The bytes `c` holds that are counted in flight.
+  c.acc.len + c.bodyHeld
+
+proc take(c: Conn; n: int) =
+  ## Count in flight the `n` bytes just read into `c.rbuf` and keep them: on
+  ## the end of the body being read into `c.req.body` as far as it wants
+  ## them, and the rest on `c.acc`.
+  addInflight(n)
+  let b = min(n, c.bodyWant)
+  if b > 0:
+    appendBytes(c.req.body, addr c.rbuf[0], b)
+    c.bodyWant = c.bodyWant - b
+    c.bodyHeld = c.bodyHeld + b
+  if n > b: appendBytes(c.acc, addr c.rbuf[b], n - b)
+
+proc bodyFillNow(c: Conn): int =
+  ## `fillNow` for a body being read into `c.req.body` on a connection
+  ## without TLS: the socket's bytes go straight onto its end, and never
+  ## more of them than the body wants.
+  let n = min(c.bodyWant, BodyRead)
+  let old = c.req.body.len
+  let p = beginStore(c.req.body, old + n, old)
+  if p == nil: return -1
+  result = readNow(c.fd, p, n)
+  endStore(c.req.body)
+  c.req.body.setLen(old + max(result, 0))
   if result > 0:
     addInflight(result)
-    appendBytes(c.acc, addr c.rbuf[0], result)
+    c.bodyWant = c.bodyWant - result
+    c.bodyHeld = c.bodyHeld + result
+
+proc fillNow(c: Conn): int =
+  ## Keep what has already arrived (`take`): `readNow`'s answer.
+  when defined(hashiTls):
+    if secure(c):
+      result = tlsFillNow(c)
+      if result > 0: take(c, result)
+      return
+  if c.bodyWant > 0: return bodyFillNow(c)
+  result = readNow(c.fd, addr c.rbuf[0], c.rbuf.len)
+  if result > 0: take(c, result)
 
 proc timedRead(c: Conn): int {.passive.} =
   ## Wait on the ring for the next read into `c.rbuf`, with the idle deadline
@@ -391,27 +431,24 @@ proc timedRead(c: Conn): int {.passive.} =
 when defined(hashiTls):
   proc tlsWaitFill(c: Conn): int {.passive.} =
     ## `waitFill` over TLS: wait until the reads complete a record, then
-    ## append its plaintext to `c.acc`. 0 when the peer closed, in order or
+    ## keep its plaintext (`take`). 0 when the peer closed, in order or
     ## not, or went silent past the idle deadline.
     result = TlsWantInput
     while result == TlsWantInput:
       let n = timedRead(c)
       result = if n > 0: decrypt(c, n) else: 0
     if result > 0:
-      addInflight(result)
-      appendBytes(c.acc, addr c.rbuf[0], result)
+      take(c, result)
     else:
       result = 0
 
 proc waitFill(c: Conn): int {.passive.} =
-  ## Wait for the next read (`timedRead`) and append it to `c.acc`: the
+  ## Wait for the next read (`timedRead`) and keep it (`take`): the
   ## plaintext count, or 0 or less when the peer is gone or was reaped.
   when defined(hashiTls):
     if secure(c): return tlsWaitFill(c)
   result = timedRead(c)
-  if result > 0:
-    addInflight(result)
-    appendBytes(c.acc, addr c.rbuf[0], result)
+  if result > 0: take(c, result)
 
 proc lingersAfter(status: int): bool =
   ## The rejections a client may still be sending into: a body, head, method
@@ -502,7 +539,7 @@ proc bodyOverBudget(c: Conn): bool =
   ## `maxInflightBytes` and this connection holds more than its share
   ## (`overBudget`).
   let cfg = serverConfigView()
-  result = overBudget(c.acc.len, cfg[].maxInflightBytes,
+  result = overBudget(held(c), cfg[].maxInflightBytes,
                       max(InflightShare, cfg[].maxRequestHead))
 
 proc bodyHere(c: Conn; need: var int): bool =
@@ -531,8 +568,14 @@ proc bodyNow(c: Conn; need: var int): BodyOutcome =
   ## Decode the body `c.req`'s headers frame into `c.req.body` from what
   ## `c.acc` holds and what has already arrived; `boMore` when it is
   ## incomplete and the socket is empty, `boBusy` when it is incomplete and
-  ## `bodyOverBudget`. `need` becomes how many bytes of `c.acc` the whole
-  ## request occupies.
+  ## `bodyOverBudget`. `need` becomes how many bytes of `c.acc` the request
+  ## occupies.
+  ##
+  ## A fixed-length body that did not come whole with the header section is
+  ## read into `c.req.body` itself: what has come of it leaves `c.acc`, and
+  ## the rest never passes through it (`c.bodyWant`, `c.bodyHeld`). Room for
+  ## the whole of it is reserved once, so it is neither copied as it grows
+  ## nor held twice; `boBusy` when that memory is not to be had.
   let bi = c.facts.framing
   need = c.req.headBytes
   case bi.kind
@@ -542,13 +585,24 @@ proc bodyNow(c: Conn; need: var int): BodyOutcome =
     result = boOk
   of bkLength:
     if bi.length > c.bodyMax: return boTooBig
-    need = c.req.headBytes + bi.length
-    while c.acc.len < need:
+    if c.bodyWant == 0 and c.bodyHeld == 0:
+      let here = c.acc.len - c.req.headBytes
+      if here >= bi.length:
+        need = c.req.headBytes + bi.length
+        c.req.body = substr(c.acc, c.req.headBytes, need - 1)
+        return boOk
+      c.req.body = newStringOfCap(bi.length)
+      if isOom(c.req.body): return boBusy
+      c.bodyWant = bi.length - here
+      if here > 0:
+        appendBytes(c.req.body, readRawData(c.acc, c.req.headBytes), here)
+        c.acc.setLen(c.req.headBytes)
+        c.bodyHeld = here
+    while c.bodyWant > 0:
       let n = fillNow(c)
       if n == ReadLater: return boMore
       if n <= 0: return boClosed
-      if c.acc.len < need and bodyOverBudget(c): return boBusy
-    c.req.body = substr(c.acc, c.req.headBytes, need - 1)
+      if c.bodyWant > 0 and bodyOverBudget(c): return boBusy
     result = boOk
   of bkChunked:
     # Resume, don't restart: each pass decodes only the chunks the latest
@@ -586,11 +640,11 @@ proc awaitBody(c: Conn; need: var int): BodyOutcome {.passive.} =
   let limit = serverConfigView()[].bodyTimeoutMs
   let rate = serverConfigView()[].bodyMinRate
   let start = getMonoTime().ticks
-  let had = c.acc.len
+  let had = held(c)
   while result == boMore:
     if limit > 0:
       var ms = int64(limit)
-      if rate > 0: ms = ms + int64(c.acc.len - had) * 1000'i64 div int64(rate)
+      if rate > 0: ms = ms + int64(held(c) - had) * 1000'i64 div int64(rate)
       c.readBy = start + ms * 1_000_000'i64
     if waitFill(c) <= 0:
       result = if c.late: boSlow else: boClosed
@@ -962,7 +1016,7 @@ proc handleConn(fd: cint; extraIdx: int) {.passive.} =
             bo = bodyNow(c, need)
             # The client is waiting for leave to send: give it once the body
             # is known to be wanted, unless some of it came anyway.
-            if bo == boMore and c.acc.len == c.req.headBytes and
+            if bo == boMore and held(c) == c.req.headBytes and
                not sendAll(c, "HTTP/1.1 100 Continue\r\n\r\n"):
               bo = boClosed
           if bo == boMore: bo = awaitBody(c, need)
@@ -1004,13 +1058,14 @@ proc handleConn(fd: cint; extraIdx: int) {.passive.} =
           elif respond(c, c.req, ip, closing):
             # Consume this request's bytes; carry any pipelined leftover.
             dropPrefix(c.acc, need)
-            subInflight(need)
+            subInflight(need + c.bodyHeld)
+            c.bodyHeld = 0
             keepGoing = not closing
             # A request that found its bytes already waiting ran without
             # suspending; yield once so a busy connection cannot hold the
             # worker from the others queued on it.
             if keepGoing and not waited: yieldTask()
-  subInflight(c.acc.len)   # bytes never parsed leave the count here
+  subInflight(held(c))     # bytes never parsed leave the count here
   when defined(hashiTls):
     if secure(c): tlsEnd(c)
   when defined(posix):

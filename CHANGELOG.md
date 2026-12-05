@@ -65,6 +65,12 @@ notes.
 - A request's header section is read in one pass for each field line, and
   its character tests no longer branch on the byte read, which pays for
   the checks this release adds to the parser.
+- A request body with a `Content-Length` that does not arrive with its
+  header section is read into `req.body` itself, with room for the whole
+  of it reserved once. It was gathered in the connection's buffer, which
+  grew by reallocation, and then copied out, so a 64 MiB upload held about
+  four times its size and now holds it once. `maxInflightBytes` counts
+  such a body where it lies.
 - The wall clock for a response's `Date` is read once a second on each
   thread, not once for every response. The `Date` is taken as of the
   request's start, so the response of a handler that ran for seconds
