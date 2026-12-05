@@ -30,14 +30,29 @@ proc toHexLower(n: int): string =
     result.add digs[i]
     i = i - 1
 
+proc randomExt(): string =
+  ## A valid chunk-ext, or none.
+  case rnd(6)
+  of 0: ";a"
+  of 1: ";name=val"
+  of 2: " ; k = \"q;\\\" v\""
+  of 3: ";a;b=c"
+  else: ""
+
 proc encodeChunked(chunks: seq[string]): string =
-  ## chunk = size CRLF data CRLF; terminated by a 0-size last-chunk + CRLF.
+  ## chunk = size [ext] CRLF data CRLF; terminated by a 0-size last-chunk,
+  ## up to three trailer fields, and CRLF.
   result = ""
   var i = 0
   while i < chunks.len:
-    result.add toHexLower(chunks[i].len) & "\r\n" & chunks[i] & "\r\n"
+    result.add toHexLower(chunks[i].len) & randomExt() & "\r\n" & chunks[i] & "\r\n"
     i = i + 1
-  result.add "0\r\n\r\n"
+  result.add "0" & randomExt() & "\r\n"
+  var t = rnd(4)
+  while t > 0:
+    result.add "X-T" & $t & ": " & toHexLower(rnd(100000)) & "\r\n"
+    t = t - 1
+  result.add "\r\n"
 
 # ── arm 1: invariants on arbitrary bytes ───────────────────────────────────
 section "decodeChunked invariants (random bytes)"

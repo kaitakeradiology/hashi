@@ -858,13 +858,13 @@ proc decodeChunked*(data: string; start: int; body: var string;
         let tEnd = findCrlf(data, tpos)
         if tEnd < 0:
           if hasLf(data, tpos) or data.len - tpos > MaxChunkLine + 1 or
-             data.len - lineEnd > MaxRequestHead:
+             data.len - 1 - lineEnd > MaxRequestHead:
             return (psError, 0)           # a bare LF ends no line; nor is it this long
           return (psIncomplete, pos - start)
-        if tEnd == tpos:                  # empty line ends the trailers
-          return (psOk, tEnd + 2 - start)
         if tEnd - tpos > MaxChunkLine or tEnd - lineEnd > MaxRequestHead:
           return (psError, 0)
+        if tEnd == tpos:                  # empty line ends the trailers
+          return (psOk, tEnd + 2 - start)
         var field = default(Header)
         if not parseField(data, tpos, tEnd, field):
           return (psError, 0)             # a trailer line that is no field

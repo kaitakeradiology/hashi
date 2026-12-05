@@ -55,4 +55,19 @@ block:
   check dec(many & "\r\n")[0] == psError, "a trailer section over MaxRequestHead"
   check dec(many)[0] == psError, "decided before its end arrives"
 
+section "the trailer section limit does not depend on where a read ends"
+block:
+  var full = "0\r\n"
+  for i in 0 ..< 16: full.add "X: " & repeat('x', MaxChunkLine - 5) & "\r\n"
+  full.add "\r\n"
+  let whole = dec(full)[0]
+  var agree = true
+  for cut in 1 .. 6:
+    let part = dec(substr(full, 0, full.len - 1 - cut))[0]
+    if part == psError and whole == psOk: agree = false
+  check agree, "no prefix of an accepted trailer section is an error"
+  var under = "0\r\n"
+  for i in 0 ..< 15: under.add "X: " & repeat('x', MaxChunkLine - 5) & "\r\n"
+  check dec(under & "\r\n")[0] == psOk, "a trailer section under the limit is accepted"
+
 finish()
