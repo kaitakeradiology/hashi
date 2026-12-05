@@ -157,6 +157,9 @@ notes.
   nothing, but software behind the server that maps an underscore and a
   hyphen to one character would read them as the framing fields. Other
   names with an underscore are kept as before.
+- A chunk-size too large for an integer is answered 400 whatever the body
+  limit. With a `maxBodySize` near the largest integer, the size
+  overflowed while it was read.
 
 ## [0.2.3] - 2026-12-01
 

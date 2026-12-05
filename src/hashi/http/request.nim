@@ -843,6 +843,8 @@ proc decodeChunked*(data: string; start: int; body: var string;
       if v < 0:
         if any and chunkExtOk(data, k, lineEnd): break
         return (psError, 0)
+      if size > (high(int) - v) div 16:
+        return (psError, 0)               # no integer holds it
       size = size * 16 + v
       if size > maxBody:
         return (psError, 0)               # oversized chunk-size (DoS / pre-overflow guard)
@@ -870,12 +872,12 @@ proc decodeChunked*(data: string; start: int; body: var string;
           return (psError, 0)             # a trailer line that is no field
         tpos = tEnd + 2                   # skip a trailer field line
     else:
-      if body.len + size > maxBody:
+      if size > maxBody - body.len:
         return (psError, 0)               # cumulative chunked body over cap (DoS guard)
       let dataStart = lineEnd + 2
-      let dataEnd = dataStart + size
-      if dataEnd + 2 > data.len:
+      if size > data.len - dataStart - 2:
         return (psIncomplete, pos - start)  # need chunk-data + its CRLF
+      let dataEnd = dataStart + size
       if data[dataEnd] != '\r' or data[dataEnd + 1] != '\n':
         return (psError, 0)               # chunk-data not CRLF-terminated
       body.add substr(data, dataStart, dataEnd - 1)

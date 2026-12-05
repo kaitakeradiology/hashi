@@ -70,4 +70,12 @@ block:
   for i in 0 ..< 15: under.add "X: " & repeat('x', MaxChunkLine - 5) & "\r\n"
   check dec(under & "\r\n")[0] == psOk, "a trailer section under the limit is accepted"
 
+section "a chunk-size no integer holds"
+block:
+  var body = ""
+  check decodeChunked("FFFFFFFFFFFFFFFFF\r\n", 0, body, high(int))[0] == psError,
+    "is an error whatever the body limit"
+  check decodeChunked("7FFFFFFFFFFFFFFF\r\nab", 0, body, high(int))[0] == psIncomplete,
+    "and the largest that fits waits for its data"
+
 finish()
