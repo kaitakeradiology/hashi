@@ -136,6 +136,10 @@ notes.
   426 with `Sec-WebSocket-Version: 13` (RFC 6455 section 4.4). It was
   routed as a plain GET, so the client never learned which version to
   use. `isWebSocketVersionMismatch` is the test for such a request.
+- A `Content-Length` with a leading zero (`005`, `0200`) is answered 400.
+  The grammar allows it and it was read as decimal, but a parser that
+  reads a leading zero as octal counts a different body length, which is
+  how a request is smuggled past a proxy. A lone `0` is unaffected.
 
 ## [0.2.3] - 2026-12-01
 

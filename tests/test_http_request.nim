@@ -432,6 +432,11 @@ block:
   check st == psOk and f.framing.kind == bkError, "a repeated Content-Length is an error"
   f = facts("Content-Length: 1x" & CRLF, st)
   check st == psOk and f.framing.kind == bkError, "a non-digit Content-Length is an error"
+  for bad in ["005", "00", "0200"]:
+    f = facts("Content-Length: " & bad & CRLF, st)
+    check st == psOk and f.framing.kind == bkError, "a Content-Length with a leading zero is an error: " & bad
+  f = facts("Content-Length: 0" & CRLF, st)
+  check st == psOk and f.framing.kind != bkError, "a Content-Length of 0 is not"
   f = facts("Connection: close" & CRLF, st)
   check st == psOk and f.persistence == cpClose, "Connection: close"
   f = facts("CONNECTION: Keep-Alive" & CRLF, st)

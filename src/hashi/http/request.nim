@@ -332,10 +332,11 @@ proc canonicalTarget*(target: var string): bool =
   result = true
 
 proc parseContentLength(s: string): int =
-  ## ASCII digits only — no sign, no spaces, no comma-lists. Returns -1 on
-  ## anything invalid (incl. empty), and on absurd lengths (>18 digits) to
-  ## avoid int overflow.
-  if s.len == 0 or s.len > 18:
+  ## ASCII digits only — no sign, no spaces, no comma-lists, and no leading
+  ## zero, which a parser reading octal would count differently. Returns -1
+  ## on anything invalid (incl. empty), and on absurd lengths (>18 digits)
+  ## to avoid int overflow.
+  if s.len == 0 or s.len > 18 or (s.len > 1 and s[0] == '0'):
     return -1
   var n = 0
   for c in s:
