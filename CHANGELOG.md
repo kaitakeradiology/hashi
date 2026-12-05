@@ -71,6 +71,10 @@ notes.
   grew by reallocation, and then copied out, so a 64 MiB upload held about
   four times its size and now holds it once. `maxInflightBytes` counts
   such a body where it lies.
+- A request that no passive handler claims is routed without being
+  copied, and the response of a passive handler or of a before-middleware
+  is moved to the after-middleware, not copied. Each copy took the body
+  with it.
 - The wall clock for a response's `Date` is read once a second on each
   thread, not once for every response. The `Date` is taken as of the
   request's start, so the response of a handler that ran for seconds

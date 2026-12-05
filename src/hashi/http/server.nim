@@ -694,9 +694,9 @@ proc dispatchAsync(req: var Request): Response {.passive.} =
   while i < chain[].len:
     let a = chain[][i](req)
     if a.isSome:
-      return runAfter(routerView()[], req, a.get(default(Response)))
+      return runAfter(routerView()[], req, taken(a))
     inc i
-  result = runAfter(routerView()[], req, dispatch(routerView()[], req))
+  result = routeGated(routerView()[], req)
 
 proc upgradeToWs(c: Conn; req: Request; ip: string; extraIdx: int) {.passive.} =
   ## The WebSocket upgrade for a request `isWebSocketUpgrade` accepted:
@@ -716,7 +716,7 @@ proc upgradeToWs(c: Conn; req: Request; ip: string; extraIdx: int) {.passive.} =
   if extraIdx < 0:
     let sc = gate(c.req)
     if sc.isSome:
-      let resp = runAfter(routerView()[], req, sc.get(default(Response)))
+      let resp = runAfter(routerView()[], req, taken(sc))
       # A claim lingers only when the client sent more than the upgrade
       # request: frames written ahead of the 101 they expected.
       if sendAll(c, serialize(resp, req.httpMethod, closing = true)) and
@@ -1021,7 +1021,7 @@ proc handleConn(fd: cint; extraIdx: int) {.passive.} =
               bo = boClosed
           if bo == boMore: bo = awaitBody(c, need)
         else:
-          let resp = runAfter(routerView()[], c.req, refusal.get(default(Response)))
+          let resp = runAfter(routerView()[], c.req, taken(refusal))
           # With the body already here the connection carries on past it;
           # otherwise it ends, lingering for a client still sending. A
           # refused stream request always ends it.

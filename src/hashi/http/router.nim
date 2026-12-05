@@ -261,6 +261,13 @@ proc dispatch*(r: Router; req: Request): Response =
   var rq = req
   result = dispatchIn(r, rq)
 
+proc taken*(claim: sink Opt[Response]): Response =
+  ## The response `claim` holds, moved out of it: `get` would copy it, body
+  ## and all. An empty `Response` when it holds none.
+  case claim
+  of Some(val): result = val
+  of None(): result = default(Response)
+
 proc runBefore*(r: Router; req: Request): Opt[Response] =
   ## Run the before-chain in order; the first `some(resp)` short-circuits (and is
   ## returned), else `none`. Exposed so the connection driver can interpose an
@@ -287,7 +294,7 @@ proc dispatchFull*(r: Router; req: Request): Response =
   ## exactly `dispatch` plus two empty-loop checks.
   let sc = runBefore(r, req)
   if sc.isSome:
-    result = runAfter(r, req, sc.get(default(Response)))
+    result = runAfter(r, req, taken(sc))
   else:
     result = runAfter(r, req, dispatch(r, req))
 
@@ -306,6 +313,6 @@ proc route*(r: Router; req: var Request): Response =
   req.pathParams.setLen(0)
   let sc = runBefore(r, req)
   if sc.isSome:
-    result = runAfter(r, req, sc.get(default(Response)))
+    result = runAfter(r, req, taken(sc))
   else:
     result = runAfter(r, req, dispatchIn(r, req))
