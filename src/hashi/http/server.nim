@@ -928,6 +928,10 @@ proc handleConn(fd: cint; extraIdx: int) {.passive.} =
           log(debug, "ws-only accept peer=" & c.peer & " effective=" & ip)
         c.req.startNanos = getMonoTime().ticks
         upgradeToWs(c, c.req, ip, extraIdx)
+      elif c.facts.upgrade and isWebSocketVersionMismatch(c.req):
+        # RFC 6455 §4.4: name the version spoken, so the client can retry.
+        if sendAll(c, VersionMismatchResponse): c.linger = true
+        accessLog(ip, 426, c.req.httpMethod, c.req.target, 0)
       elif extraIdx >= 0:
         log(info, ip & " ws-only: non-WebSocket " & c.req.httpMethod & " " & c.req.target & " → 426")
         reject(c, 426)

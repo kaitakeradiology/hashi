@@ -33,6 +33,20 @@ proc isWebSocketUpgrade*(req: Request): bool =
            header(req, "Sec-WebSocket-Version") == "13" and
            header(req, "Sec-WebSocket-Key").len > 0
 
+proc isWebSocketVersionMismatch*(req: Request): bool =
+  ## An opening handshake `isWebSocketUpgrade` refuses for its version
+  ## alone: `Sec-WebSocket-Version` is absent or not 13. RFC 6455 §4.4 has
+  ## the server answer it 426 with the version it speaks.
+  result = req.httpMethod == "GET" and req.version != Http10 and
+           eqIgnoreCase(header(req, "Upgrade"), "websocket") and
+           listHasToken(header(req, "Connection"), "upgrade") and
+           header(req, "Sec-WebSocket-Version") != "13" and
+           header(req, "Sec-WebSocket-Key").len > 0
+
+const VersionMismatchResponse* = "HTTP/1.1 426 Upgrade Required\r\n" &
+  "Sec-WebSocket-Version: 13\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
+  ## The answer to a handshake `isWebSocketVersionMismatch` accepts.
+
 proc handshakeResponse*(req: Request): string =
   ## The `101 Switching Protocols` response for a valid upgrade (caller checks
   ## `isWebSocketUpgrade` first).

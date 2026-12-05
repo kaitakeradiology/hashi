@@ -72,6 +72,7 @@ block:
     Header(name: "Sec-WebSocket-Key", value: "x"),
     Header(name: "Sec-WebSocket-Version", value: "8")])
   check not isWebSocketUpgrade(r), "wrong version rejected"
+  check isWebSocketVersionMismatch(r), "and seen as a handshake for another version"
 
 block:
   let r = upgradeReq(@[
@@ -79,6 +80,7 @@ block:
     Header(name: "Connection", value: "Upgrade"),
     Header(name: "Sec-WebSocket-Version", value: "13")])
   check not isWebSocketUpgrade(r), "missing key rejected"
+  check not isWebSocketVersionMismatch(r), "nor is it a version mismatch"
 
 block:
   let r = upgradeReq(@[
