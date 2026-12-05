@@ -62,6 +62,9 @@ notes.
 
 ### Changed
 
+- A request's header section is read in one pass for each field line, and
+  its character tests no longer branch on the byte read, which pays for
+  the checks this release adds to the parser.
 - The wall clock for a response's `Date` is read once a second on each
   thread, not once for every response. The `Date` is taken as of the
   request's start, so the response of a handler that ran for seconds

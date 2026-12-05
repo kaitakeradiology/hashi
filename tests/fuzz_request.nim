@@ -287,4 +287,120 @@ block:
   check kinds[0] > 0 and kinds[1] > 0 and kinds[2] > 0 and kinds[3] > 0, "every framing kind was generated"
   echo "  (none=", $kinds[0], " length=", $kinds[1], " chunked=", $kinds[2], " error=", $kinds[3], ")"
 
+# ── arm: field lines against a checked reference ───────────────────────────
+# The parser reads a header section through an unchecked pointer. Here a
+# reference written with ordinary indexing decides each field line, and the
+# parser must agree with it, and must give the same answer whatever bytes
+# follow the header section.
+proc refTchar(c: char): bool =
+  result = (c >= 'a' and c <= 'z') or (c >= 'A' and c <= 'Z') or (c >= '0' and c <= '9') or
+           c in {'!', '#', '$', '%', '&', '\'', '*', '+', '-', '.', '^', '_', '`', '|', '~'}
+
+proc refField(line: string; name, value: var string): bool =
+  ## Whether `line` is a field line; its name and trimmed value if so.
+  result = false
+  let colon = find(line, ':')
+  if colon <= 0: return
+  var i = 0
+  while i < colon:
+    if not refTchar(line[i]): return
+    i = i + 1
+  var a = colon + 1
+  var b = line.len
+  while a < b and (line[a] == ' ' or line[a] == '\t'): a = a + 1
+  while b > a and (line[b-1] == ' ' or line[b-1] == '\t'): b = b - 1
+  i = a
+  while i < b:
+    if (line[i] < ' ' and line[i] != '\t') or line[i] == '\x7F': return
+    i = i + 1
+  name = substr(line, 0, colon - 1)
+  value = substr(line, a, b - 1)
+  result = true
+
+proc randomLine(): string =
+  ## A line that is nearly a field: mostly token bytes, with the bytes that
+  ## end a name or spoil a value mixed in.
+  const alphabet = "abXY09-_.!~:: \t\t\r\n\x00\x01\x7F\x80\xFF,;=\"/"
+  const benign = "abXY09-_.!~: \t\x80\xFF,;=\"/"
+  result = ""
+  var i = 0
+  if rnd(3) > 0:
+    # A well-formed field, with one byte in ten from the hostile alphabet.
+    result = randomTchar(9) & ":"
+    let n = rnd(16)
+    while i < n:
+      if rnd(10) == 0: result.add alphabet[rnd(alphabet.len)]
+      else: result.add benign[rnd(benign.len)]
+      i = i + 1
+  else:
+    let n = rnd(24)
+    while i < n:
+      result.add alphabet[rnd(alphabet.len)]
+      i = i + 1
+
+section "field lines agree with a checked reference"
+block:
+  const CRLF = "\r\n"
+  var bad = 0
+  var accepted = 0
+  var refused = 0
+  var it = 0
+  while it < iterations * 5:
+    var names = default(seq[string])
+    var values = default(seq[string])
+    var block1 = ""
+    var want = true
+    var usable = true
+    let nl = 1 + rnd(4)
+    var j = 0
+    while j < nl:
+      let line = randomLine()
+      # A CRLF inside the line would split it, and an empty line would end
+      # the header section: those are other inputs than the one meant here.
+      if line.len == 0 or find(line, CRLF) >= 0 or line[line.len-1] == '\r': usable = false
+      var name = ""
+      var value = ""
+      if refField(line, name, value):
+        # Fields the parser reads for itself are not this arm's subject.
+        if name.len == 4 or name.len == 7 or name.len == 10 or name.len == 14 or name.len == 17:
+          usable = false
+        if find(name, '_') < 0:
+          names.add name
+          values.add value
+      else:
+        want = false
+      block1.add line & CRLF
+      j = j + 1
+    if usable:
+      let head = "GET / HTTP/1.1" & CRLF & "Host: h" & CRLF & block1 & CRLF
+      var req = default(Request)
+      let st = parseRequestHead(head, req)
+      if want:
+        accepted = accepted + 1
+        if st != psOk or req.headers.len != names.len + 1: bad = bad + 1
+        else:
+          var k = 0
+          while k < names.len:
+            if req.headers[k+1].name != names[k] or req.headers[k+1].value != values[k]: bad = bad + 1
+            k = k + 1
+      else:
+        refused = refused + 1
+        if st != psError: bad = bad + 1
+      # What follows the header section is not the parser's to read.
+      var req2 = default(Request)
+      let st2 = parseRequestHead(head & randomBytes(40), req2)
+      if st2 != st: bad = bad + 1
+      elif st == psOk:
+        if req2.headers.len != req.headers.len or req2.headBytes != head.len: bad = bad + 1
+        else:
+          var k = 0
+          while k < req.headers.len:
+            if req2.headers[k].name != req.headers[k].name or req2.headers[k].value != req.headers[k].value:
+              bad = bad + 1
+            k = k + 1
+    it = it + 1
+  check bad == 0, "the parser and the reference agree on every header section"
+  check accepted > 200 and refused > 200, "both verdicts were generated"
+  echo "  (accepted=", $accepted, " refused=", $refused, ")"
+
 finish()

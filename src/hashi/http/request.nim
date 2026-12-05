@@ -130,15 +130,35 @@ proc versionAt(data: string; a, b: int): HttpVersion =
     if data[a+7] == '1': result = Http11
     elif data[a+7] == '0': result = Http10
 
-proc isTchar(c: char): bool =
-  ## RFC 9110 §5.6.2 token character: ALPHA / DIGIT / "!#$%&'*+-.^_`|~".
-  if (c >= 'a' and c <= 'z') or (c >= 'A' and c <= 'Z') or (c >= '0' and c <= '9'):
-    return true
-  case c
-  of '!', '#', '$', '%', '&', '\'', '*', '+', '-', '.', '^', '_', '`', '|', '~':
-    result = true
-  else:
-    result = false
+const
+  Tchars = {'a'..'z', 'A'..'Z', '0'..'9', '!', '#', '$', '%', '&', '\'', '*', '+', '-',
+            '.', '^', '_', '`', '|', '~'}
+    ## RFC 9110 §5.6.2 token characters: ALPHA / DIGIT / "!#$%&'*+-.^_`|~".
+  ValueCtls = {'\x00'..'\x08', '\x0A'..'\x1F', '\x7F'}
+    ## The control bytes a field value may not hold (RFC 9110 §5.5): every
+    ## one but HTAB.
+  RegNameChars = {'a'..'z', 'A'..'Z', '0'..'9', '-', '.', '_', '~',
+                  '!', '$', '&', '\'', '(', ')', '*', '+', ';', '='}
+    ## The bytes of a reg-name (RFC 3986 §3.2.2) other than those of a
+    ## percent-encoding: unreserved and sub-delims, less the comma.
+
+proc isTchar(c: char): bool {.inline.} =
+  ## Whether `c` is a token character. A set test, so no branch depends on
+  ## which character it is.
+  result = c in Tchars
+
+type
+  Bytes = ptr UncheckedArray[char]
+    ## The bytes of a string that outlives the view and is not written
+    ## meanwhile (`readRawData`). Indexing is unchecked: every routine that
+    ## takes one states the range it may read.
+
+  FieldSpan = object
+    ## Where the parts of one field line lie; see `scanField`.
+    colon: int          ## the colon that ends the field name
+    vs, ve: int         ## the field value, trimmed: bytes `vs ..< ve`
+    stop: int           ## where the scan ended
+    underscore: bool    ## the field name holds an underscore
 
 proc isTokenAt(data: string; a, b: int): bool =
   ## Whether `data[a ..< b]` is a token. RFC 9110 §5.6.2: token = 1*tchar
@@ -146,6 +166,39 @@ proc isTokenAt(data: string; a, b: int): bool =
   if b <= a: return false
   for i in a ..< b:
     if not isTchar(data[i]): return false
+  result = true
+
+proc scanField(p: Bytes; a, hi: int; f: var FieldSpan): bool =
+  ## Read one field line from `p[a]`, never reading at or past `p[hi]`;
+  ## the caller guarantees `0 <= a <= hi` and that `hi` bytes are there.
+  ## RFC 9112 §5: `field-name ":" OWS field-value OWS`, where field-name is
+  ## a token (RFC 9110 §5.6.2: 1*tchar), so no whitespace (smuggling
+  ## defense) and no other non-tchar byte comes before the colon. False
+  ## when the name is no token or no colon follows it.
+  ##
+  ## The value runs to `f.stop`: the first control byte other than HTAB
+  ## (RFC 9110 §5.5 allows a value no other), or `hi`. The caller decides
+  ## whether the line may end there.
+  var i = a
+  var underscore = false
+  while i < hi and isTchar(p[i]):
+    if p[i] == '_': underscore = true
+    inc i
+  if i == a or i >= hi or p[i] != ':':
+    return false                      # empty name, non-token byte, or no colon
+  f.colon = i
+  inc i
+  while i < hi and isOWS(p[i]): inc i
+  f.vs = i
+  var ve = i
+  while i < hi:
+    let c = p[i]
+    if c in ValueCtls: break
+    inc i
+    if c != ' ' and c != '\t': ve = i
+  f.ve = ve
+  f.stop = i
+  f.underscore = underscore
   result = true
 
 proc eqIgnoreCase*(a, b: string): bool =
@@ -157,28 +210,15 @@ proc eqIgnoreCase*(a, b: string): bool =
   result = true
 
 proc parseField(data: string; a: Natural; b: int; h: var Header): bool =
-  ## Parse the field line `data[a ..< b]`. RFC 9112 §5:
-  ## `field-name ":" OWS field-value OWS`, where field-name is a token
-  ## (RFC 9110 §5.6.2: 1*tchar) — so no whitespace (smuggling defense) and no
-  ## other non-tchar bytes are permitted before the colon. The field value
-  ## holds no control byte but HTAB (RFC 9110 §5.5), so no NUL and no bare
-  ## CR or LF. Returns false on a malformed line.
+  ## Parse the field line `data[a ..< b]` (see `scanField`): a field name
+  ## that is a token, and a value holding no control byte but HTAB, so no
+  ## NUL and no bare CR or LF. Returns false on a malformed line.
   result = false
-  let colon = if b > a: find(data, ':', a, b - 1) else: -1
-  if colon <= a:
-    return false                      # no colon, or empty field name
-  if not isTokenAt(data, a, colon):
-    return false                      # non-token field-name byte (incl. WS)
-  var vs = colon + 1
-  var ve = b
-  while vs < ve and isOWS(data[vs]): inc vs
-  while ve > vs and isOWS(data[ve-1]): dec ve
-  for i in vs ..< ve:
-    let c = data[i]
-    if (c < ' ' and c != '\t') or c == '\x7F':
-      return false                    # a control byte in the field value
-  h = Header(name: substr(data, a, colon - 1), value: substr(data, vs, ve - 1))
-  result = true
+  if b > data.len or b <= a: return
+  var f = default(FieldSpan)
+  if scanField(cast[Bytes](readRawData(data, 0)), a, b, f) and f.stop == b:
+    h = Header(name: substr(data, a, f.colon - 1), value: substr(data, f.vs, f.ve - 1))
+    result = true
 
 proc clear*(req: var Request) =
   ## Reset `req` to `default(Request)` for the next request on a connection,
@@ -201,38 +241,35 @@ proc isUnreserved(c: char): bool =
   result = (c >= 'a' and c <= 'z') or (c >= 'A' and c <= 'Z') or
            (c >= '0' and c <= '9') or c == '-' or c == '.' or c == '_' or c == '~'
 
-proc hostOk(v: string): bool =
-  ## Whether `v` is a Host field value (RFC 9110 §7.2): `uri-host [ ":" port ]`
+proc hostOk(p: Bytes; a, b: int): bool =
+  ## Whether `p[a ..< b]`, which the caller guarantees is there, is a Host
+  ## field value (RFC 9110 §7.2): `uri-host [ ":" port ]`
   ## with a non-empty host, which an "http" URI requires (§4.2.1). The host
   ## is an IP-literal in brackets, or unreserved, percent-encoded and
   ## sub-delim bytes; a comma, though a sub-delim, is refused, since it
   ## reads as a list of hosts. So no userinfo, path, query or whitespace.
-  var i = 0
-  if v.len > 0 and v[0] == '[':
-    i = 1
-    while i < v.len and v[i] != ']':
-      let c = v[i]
+  var i = a
+  if a < b and p[a] == '[':
+    i = a + 1
+    while i < b and p[i] != ']':
+      let c = p[i]
       if hexDigit(c) < 0 and c != ':' and c != '.': return false
       inc i
-    if i >= v.len or i == 1: return false   # unclosed, or empty brackets
+    if i >= b or i == a + 1: return false   # unclosed, or empty brackets
     inc i
   else:
-    while i < v.len and v[i] != ':':
-      let c = v[i]
-      if c == '%':
-        if i + 2 >= v.len or hexDigit(v[i+1]) < 0 or hexDigit(v[i+2]) < 0: return false
+    while i < b and p[i] != ':':
+      if p[i] notin RegNameChars:
+        if p[i] != '%' or i + 2 >= b or hexDigit(p[i+1]) < 0 or hexDigit(p[i+2]) < 0:
+          return false
         i = i + 2
-      elif not isUnreserved(c):
-        case c
-        of '!', '$', '&', '\'', '(', ')', '*', '+', ';', '=': discard
-        else: return false
       inc i
-    if i == 0: return false                 # empty host
-  if i < v.len:
-    if v[i] != ':': return false
+    if i == a: return false                 # empty host
+  if i < b:
+    if p[i] != ':': return false
     inc i
-    while i < v.len:
-      if v[i] < '0' or v[i] > '9': return false
+    while i < b:
+      if p[i] < '0' or p[i] > '9': return false
       inc i
   result = true
 
@@ -424,6 +461,10 @@ proc parseRequestHead*(data: string; req: var Request; facts: var HeadFacts;
   if headEnd < 0:
     return psIncomplete               # no CRLFCRLF yet — caller reads more
 
+  # `data` holds `headEnd + 4` bytes and is not written here: `p` reads
+  # below index `headEnd + 4` only.
+  let p = cast[Bytes](readRawData(data, 0))
+
   # Request line: method SP request-target SP HTTP-version (§3).
   let lineEnd = findCrlf(data, 0, headEnd + 1)
   if lineEnd < 0:
@@ -435,7 +476,7 @@ proc parseRequestHead*(data: string; req: var Request; facts: var HeadFacts;
   var sp2 = -1
   var spCount = 0
   for i in 0 ..< lineEnd:
-    if data[i] == ' ':
+    if p[i] == ' ':
       inc spCount
       if sp1 < 0: sp1 = i
       elif sp2 < 0: sp2 = i
@@ -454,21 +495,23 @@ proc parseRequestHead*(data: string; req: var Request; facts: var HeadFacts;
 
   # Field block: lines between the request line and the CRLFCRLF (§5),
   # parsed into `req.headers` in place so a reused request keeps its storage.
+  # Each line is read once, and ends at a CRLF or at the end of the block.
   req.headers.setLen(0)
   var hostCount = 0
   var fr = default(FramingFields)
-  var pos: Natural = lineEnd + 2
+  var pos = lineEnd + 2
+  var f = default(FieldSpan)
   while pos < headEnd:
-    let fEnd = findCrlf(data, pos, headEnd + 1)
-    let lim = if fEnd < 0: headEnd else: fEnd
-    var h = default(Header)
-    if not parseField(data, pos, lim, h):
+    if not scanField(p, pos, headEnd, f):
       return psError
-    case h.name.len
+    if f.stop < headEnd and (p[f.stop] != '\r' or p[f.stop + 1] != '\n'):
+      return psError                   # a control byte in the field value
+    var h = Header(name: substr(data, pos, f.colon - 1), value: substr(data, f.vs, f.ve - 1))
+    case f.colon - pos
     of 4:
       if eqIgnoreCase(h.name, "Host"):
         inc hostCount
-        if not hostOk(h.value): return psError
+        if not hostOk(p, f.vs, f.ve): return psError
     of 7:
       if eqIgnoreCase(h.name, "Upgrade"): facts.upgrade = true
     of 10:
@@ -479,9 +522,8 @@ proc parseRequestHead*(data: string; req: var Request; facts: var HeadFacts;
       if framingLookalike(h.name): return psError
       note(fr, h)
     else: discard
-    if underscores or find(h.name, '_') < 0: req.headers.add h
-    if fEnd < 0: break                 # the last field
-    pos = fEnd + 2
+    if underscores or not f.underscore: req.headers.add h
+    pos = f.stop + 2
 
   # Host (RFC 9112 §3.2): an HTTP/1.1 request must carry exactly one; more
   # than one is invalid — a request-routing ambiguity / smuggling vector.
