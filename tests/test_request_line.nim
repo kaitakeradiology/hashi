@@ -103,6 +103,12 @@ proc run() {.passive.} =
     check endsWith(got, "hi"), "and the connection carries on"
     discard cClose(fd)
   block:
+    var got = ask("OPTIONS * HTTP/1.1\r\nHost: localhost\r\nContent-Length: 3\r\n\r\nabc", closed)
+    check startsWith(got, "HTTP/1.1 200"), "no body limit for a path applies to it (" & substr(got, 0, 11) & ")"
+    got = ask("OPTIONS * HTTP/1.1\r\nHost: localhost\r\nX-Stream: 1\r\n\r\n", closed)
+    check startsWith(got, "HTTP/1.1 200") and find(got, "streamed") < 0,
+      "nor does a stream handler see it (" & substr(got, 0, 11) & ")"
+  block:
     var got = ask("GET * HTTP/1.1\r\nHost: localhost\r\n\r\n", closed)
     check startsWith(got, "HTTP/1.1 400"), "GET * is answered 400 (" & substr(got, 0, 11) & ")"
     got = ask("OPTIONS *x HTTP/1.1\r\nHost: localhost\r\n\r\n", closed)
@@ -134,6 +140,12 @@ proc mark(req: Request; resp: Response): Response {.nimcall.} =
   result = resp
   result.headers.add Header(name: "X-After", value: "1")
 
+proc wantsStream(req: Request): bool {.nimcall.} =
+  header(req, "X-Stream").len > 0
+
+proc streamIt(req: Request; s: Stream) {.passive.} =
+  discard
+
 discard cAlarm(40)
 if gPort == 0'u16:
   writeLine(stderr, "test_request_line: no free loopback port")
@@ -144,5 +156,7 @@ cfg.lingerIdleMs = 100
 addAfterMiddleware(mark)
 get("/hi", hi)
 options("/:any", star)
+bodyLimit("/:any", 1)
+setStreamHandler(wantsStream, streamIt)
 setBootTask(run)
 serve(gPort, cfg, bindAddr = "127.0.0.1")

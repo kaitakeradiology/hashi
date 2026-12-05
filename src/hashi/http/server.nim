@@ -939,11 +939,13 @@ proc handleConn(fd: cint; extraIdx: int) {.passive.} =
         reject(c, 426)
       else:
         c.req.startNanos = getMonoTime().ticks
-        c.bodyMax = bodyLimitFor(c.req.target)
+        # `OPTIONS *` names no resource: no path's limit or handler is its own.
+        let star = c.req.target == "*"
+        c.bodyMax = if star: serverConfigView()[].maxBodySize else: bodyLimitFor(c.req.target)
         var need = 0
         var bo = boRefused
-        let toStream = hasStreamHandler() and streamMatches(c.req)
-        let toSse = not toStream and hasSseHandler() and sseMatches(c.req)
+        let toStream = not star and hasStreamHandler() and streamMatches(c.req)
+        let toSse = not star and not toStream and hasSseHandler() and sseMatches(c.req)
         let streaming = toStream or toSse
         # The middleware decides on the request line and header section,
         # before any of the body is read.
