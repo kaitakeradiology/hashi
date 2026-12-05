@@ -281,9 +281,11 @@ proc statusOf(resp: string): int =
       i = i + 1
 
 proc closesConn(resp: string): bool =
-  ## Whether the first response's header section carries `Connection: close`.
+  ## Whether the first response's header section carries `Connection: close`,
+  ## alone or as the first of its options.
   let e = find(resp, "\r\n\r\n")
-  result = e >= 0 and find(substr(resp, 0, e + 1), "\r\nConnection: close\r\n") >= 0
+  let head = if e >= 0: substr(resp, 0, e + 1) else: ""
+  result = find(head, "\r\nConnection: close\r\n") >= 0 or find(head, "\r\nConnection: close, ") >= 0
 
 proc countOf(hay, needle: string): int =
   result = 0

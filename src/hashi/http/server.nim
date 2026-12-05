@@ -434,8 +434,10 @@ proc reject(c: Conn; status: int) {.passive.} =
   ## Answer `status` with an empty body and `Connection: close`; the caller
   ## ends the connection. Once the whole response is written, a 413, 431,
   ## 414, 501, 426, 403, 503 or 417 marks the connection to linger; a 400 does not, since the
-  ## client's framing is already in doubt.
-  if sendAll(c, serialize(newResponse(status), closing = true)) and lingersAfter(status):
+  ## client's framing is already in doubt. A 426 names the protocol to
+  ## upgrade to (`versionMismatchResponse`).
+  let resp = if status == 426: versionMismatchResponse() else: newResponse(status)
+  if sendAll(c, serialize(resp, closing = true)) and lingersAfter(status):
     c.linger = true
 
 proc sentMore(c: Conn; consumed: int): bool =
@@ -930,7 +932,7 @@ proc handleConn(fd: cint; extraIdx: int) {.passive.} =
         upgradeToWs(c, c.req, ip, extraIdx)
       elif c.facts.upgrade and isWebSocketVersionMismatch(c.req):
         # RFC 6455 §4.4: name the version spoken, so the client can retry.
-        if sendAll(c, VersionMismatchResponse): c.linger = true
+        reject(c, 426)
         accessLog(ip, 426, c.req.httpMethod, c.req.target, 0)
       elif extraIdx >= 0:
         log(info, ip & " ws-only: non-WebSocket " & c.req.httpMethod & " " & c.req.target & " → 426")

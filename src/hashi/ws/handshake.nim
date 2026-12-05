@@ -43,9 +43,14 @@ proc isWebSocketVersionMismatch*(req: Request): bool =
            header(req, "Sec-WebSocket-Version") != "13" and
            header(req, "Sec-WebSocket-Key").len > 0
 
-const VersionMismatchResponse* = "HTTP/1.1 426 Upgrade Required\r\n" &
-  "Sec-WebSocket-Version: 13\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
-  ## The answer to a handshake `isWebSocketVersionMismatch` accepts.
+proc versionMismatchResponse*(): Response =
+  ## The answer to a handshake `isWebSocketVersionMismatch` accepts: 426
+  ## with the version spoken, and the `Upgrade` field a 426 must carry
+  ## (RFC 9110 §15.5.22).
+  result = newResponse(426)
+  result.headers.add Header(name: "Connection", value: "close, Upgrade")
+  result.headers.add Header(name: "Upgrade", value: "websocket")
+  result.headers.add Header(name: "Sec-WebSocket-Version", value: "13")
 
 proc handshakeResponse*(req: Request): string =
   ## The `101 Switching Protocols` response for a valid upgrade (caller checks

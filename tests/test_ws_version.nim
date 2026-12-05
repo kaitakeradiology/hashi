@@ -79,9 +79,13 @@ proc collect(fd: cint; until: string; limitMs: int; closed: var bool): string {.
     if not closed: sleepMs(5)
 
 
-proc ask(req: string; closed: var bool): string {.passive.} =
+let gWsPort = freePort()
+
+proc ask(req: string; closed: var bool; port = 0'u16): string {.passive.} =
+  ## What the server answers to `req`, on the WebSocket-only listener when
+  ## `port` names it.
   result = ""
-  let fd = dial(gPort)
+  let fd = dial(if port == 0'u16: gPort else: port)
   discard writeAll(fd, req)
   result = collect(fd, "never", 300, closed)
   discard cClose(fd)
@@ -98,6 +102,8 @@ proc run() {.passive.} =
     check startsWith(got, "HTTP/1.1 426"), "version 99 is answered 426 (" & substr(got, 0, 11) & ")"
     check find(got, "Sec-WebSocket-Version: 13\r\n") > 0, "naming the version the server speaks"
     check find(got, "Connection: close") > 0 and closed, "and the connection closed"
+    check find(got, "\r\nUpgrade: websocket\r\n") > 0, "with the Upgrade field a 426 must carry"
+    check find(got, "\r\nDate: ") > 0, "and a Date"
     got = ask(handshake("", ""), closed)
     check startsWith(got, "HTTP/1.1 426") and find(got, "Sec-WebSocket-Version: 13\r\n") > 0,
       "no version at all likewise (" & substr(got, 0, 11) & ")"
@@ -109,7 +115,15 @@ proc run() {.passive.} =
     check startsWith(got, "HTTP/1.1 200"), "an upgrade to another protocol (" & substr(got, 0, 11) & ")"
     got = ask(handshake("Sec-WebSocket-Version: 99\r\n", "", "1.0"), closed)
     check startsWith(got, "HTTP/1.1 200"), "an HTTP/1.0 request (" & substr(got, 0, 11) & ")"
+  section "a request that is no handshake, on a WebSocket-only listener"
+  block:
+    let got = ask("GET /chat HTTP/1.1\r\nHost: localhost\r\n\r\n", closed, gWsPort)
+    check startsWith(got, "HTTP/1.1 426"), "is answered 426 (" & substr(got, 0, 11) & ")"
+    check find(got, "\r\nUpgrade: websocket\r\n") > 0, "with the Upgrade field"
   finish()
+
+proc wsOnly(ws: WsConn) {.passive.} =
+  discard wsRecv(ws)
 
 proc chat(req: Request): Response {.nimcall, raises.} =
   newResponse(200, "plain")
@@ -121,5 +135,8 @@ if gPort == 0'u16:
 var cfg = defaultServerConfig()
 cfg.lingerIdleMs = 100
 get("/chat", chat)
+if gWsPort == 0'u16 or gWsPort == gPort or not addWsListener(gWsPort, wsOnly, "127.0.0.1"):
+  writeLine(stderr, "test_ws_version: no WebSocket-only listener")
+  quit(1)
 setBootTask(run)
 serve(gPort, cfg, bindAddr = "127.0.0.1")
