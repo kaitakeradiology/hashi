@@ -725,7 +725,7 @@ proc sendNow(c: Conn; resp: Response; httpMethod: string; closing: bool;
       if n == ct.len: return 1
       rest = substr(ct, n)
       return 0
-  let headLen = serializeHead(c.hb, resp, httpMethod, closing = closing)
+  let headLen = serializeHead(c.hb, resp, httpMethod, dateClock(c.req.startNanos), closing = closing)
   if headLen < 0:
     rest = serialize(resp, httpMethod, closing = closing)
     return 0

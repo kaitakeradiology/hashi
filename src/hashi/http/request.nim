@@ -610,6 +610,25 @@ proc sanitizeFieldText(s: string): string =
     if c != '\r' and c != '\n':
       result.add c
 
+var tClockTime {.threadvar.}: Time
+var tClockFrom {.threadvar.}: int64
+var tClockUntil {.threadvar.}: int64
+
+proc dateClock*(monoNanos: int64): Time =
+  ## The wall-clock time for the `Date` of a response to a request that
+  ## began at the monotonic instant `monoNanos` (`Request.startNanos`).
+  ## The clock is read once for each second and thread: within the second
+  ## of the last reading, that reading is the answer, which names the same
+  ## HTTP-date. With `monoNanos` 0 the clock is read. The instant is the
+  ## request's start, so the `Date` of a response a handler took seconds
+  ## over is early by that long.
+  if monoNanos <= 0'i64 or monoNanos < tClockFrom or monoNanos >= tClockUntil:
+    tClockTime = getTime()
+    tClockFrom = monoNanos
+    tClockUntil = if monoNanos <= 0'i64: 0'i64
+                  else: monoNanos + 1_000_000_000'i64 - int64(tClockTime.nanosecond)
+  result = tClockTime
+
 var tDateSec {.threadvar.}: int64
 var tDateLine {.threadvar.}: string
   ## This thread's last `Date` field line and the second it is for: an

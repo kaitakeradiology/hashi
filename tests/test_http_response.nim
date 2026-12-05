@@ -264,4 +264,16 @@ block:
   check serializeHead(hb, big, "GET") == -1, "a head larger than HeadCap does not fit"
   check serialize(big, "GET", withDate = false).len > HeadCap, "serialize still writes it"
 
+section "dateClock: the wall clock, read once a second"
+block:
+  let m0 = 5_000_000_000'i64
+  let before = getTime()
+  let t0 = dateClock(m0)
+  let after = getTime()
+  check t0.toUnix >= before.toUnix and t0.toUnix <= after.toUnix, "the first call reads the clock"
+  let left = 1_000_000_000'i64 - int64(t0.nanosecond)
+  check dateClock(m0 + left - 1) == t0, "the same answer until the second ends"
+  let t1 = dateClock(m0 + 3_000_000_000'i64)
+  check t1.toUnix >= after.toUnix and t1 != t0, "an instant past the second reads again"
+
 finish()

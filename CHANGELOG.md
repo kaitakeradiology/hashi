@@ -62,6 +62,10 @@ notes.
 
 ### Changed
 
+- The wall clock for a response's `Date` is read once a second on each
+  thread, not once for every response. The `Date` is taken as of the
+  request's start, so the response of a handler that ran for seconds
+  carries a `Date` early by that long.
 - **Breaking:** a request header whose name holds an underscore is
   dropped; the request is served without it. The name is valid, but
   software that maps a header to a variable (CGI does) cannot tell
