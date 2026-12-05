@@ -282,6 +282,7 @@ block:
       if facts.persistence != p: bad = bad + 1
       # An HTTP/1.0 request's Upgrade is ignored (RFC 9110 §7.8).
       if facts.upgrade != (hasHeader(req, "Upgrade") and req.version != Http10): bad = bad + 1
+      if facts.expect != hasHeader(req, "Expect"): bad = bad + 1
     it = it + 1
   check bad == 0, "facts match bodyFraming and the Connection and Upgrade fields over " & $iterations & " heads"
   check kinds[0] > 0 and kinds[1] > 0 and kinds[2] > 0 and kinds[3] > 0, "every framing kind was generated"

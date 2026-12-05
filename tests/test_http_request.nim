@@ -467,6 +467,11 @@ block:
     "a field as long as Connection is not Connection"
   f = facts("upgrade: websocket" & CRLF, st)
   check st == psOk and f.upgrade, "an Upgrade field, any case"
+  check not f.expect, "no Expect field"
+  f = facts("eXpect: 100-continue" & CRLF, st)
+  check st == psOk and f.expect, "an Expect field, any case"
+  f = facts("Accept: text/plain" & CRLF, st)
+  check st == psOk and not f.expect, "a field as long as Expect is not Expect"
   var r0 = default(Request)
   st = parseRequestHead("GET / HTTP/1.0\r\nupgrade: websocket\r\n\r\n", r0, f)
   check st == psOk and not f.upgrade, "an Upgrade field in an HTTP/1.0 request is ignored"

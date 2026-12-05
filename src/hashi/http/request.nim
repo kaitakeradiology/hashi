@@ -91,6 +91,7 @@ type
     persistence*: Persistence  ## From the first `Connection` field whose
                                ## value is `close` or `keep-alive`.
     upgrade*: bool             ## An `Upgrade` field is present, in an HTTP/1.1 request.
+    expect*: bool              ## An `Expect` field is present.
 
   Response* = object
     ## A response message, built by a `Handler` and turned into wire bytes by
@@ -512,6 +513,8 @@ proc parseRequestHead*(data: string; req: var Request; facts: var HeadFacts;
       if eqIgnoreCase(h.name, "Host"):
         inc hostCount
         if not hostOk(p, f.vs, f.ve): return psError
+    of 6:
+      if eqIgnoreCase(h.name, "Expect"): facts.expect = true
     of 7:
       if eqIgnoreCase(h.name, "Upgrade"): facts.upgrade = true
     of 10:
