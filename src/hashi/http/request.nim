@@ -396,7 +396,8 @@ proc framing(f: FramingFields): BodyInfo =
     return BodyInfo(kind: bkLength, length: f.clValue)
   result = BodyInfo(kind: bkNone, length: 0)
 
-proc parseRequestHead*(data: string; req: var Request; facts: var HeadFacts): ParseStatus =
+proc parseRequestHead*(data: string; req: var Request; facts: var HeadFacts;
+                       underscores = false): ParseStatus =
   ## Parse the request line and field block from the front of `data`.
   ##
   ## Returns `psOk` and fills `req` (including `headBytes`, the length of
@@ -409,6 +410,13 @@ proc parseRequestHead*(data: string; req: var Request; facts: var HeadFacts): Pa
   ## rejects is `psError`. The one exception is `*`, kept as it is for an
   ## OPTIONS request and `psError` for any other method. `facts` is reset, and on `psOk` describes this
   ## head's fields.
+  ##
+  ## A field whose name holds an underscore is checked like any other and
+  ## then left out of `req.headers`, unless `underscores` is set: the name
+  ## is a valid token, but software that maps a header to a variable (CGI
+  ## does) cannot tell `X_Name` from `X-Name`, so one could stand in for a
+  ## header a proxy in front has removed or set. `Content_Length` and
+  ## `Transfer_Encoding` are `psError` either way.
   result = psError
   facts = default(HeadFacts)
 
@@ -471,7 +479,7 @@ proc parseRequestHead*(data: string; req: var Request; facts: var HeadFacts): Pa
       if framingLookalike(h.name): return psError
       note(fr, h)
     else: discard
-    req.headers.add h
+    if underscores or find(h.name, '_') < 0: req.headers.add h
     if fEnd < 0: break                 # the last field
     pos = fEnd + 2
 

@@ -464,12 +464,13 @@ proc headNow(c: Conn): HeadOutcome =
   ## head ends past it.
   clear(c.req)
   let cap = serverConfigView()[].maxRequestHead
-  var st = parseRequestHead(c.acc, c.req, c.facts)
+  let underscores = serverConfigView()[].underscoreHeaders
+  var st = parseRequestHead(c.acc, c.req, c.facts, underscores)
   while st == psIncomplete and c.acc.len < cap:
     let n = fillNow(c)
     if n == ReadLater: return hoMore
     if n <= 0: return hoClosed
-    st = parseRequestHead(c.acc, c.req, c.facts)
+    st = parseRequestHead(c.acc, c.req, c.facts, underscores)
   case st
   of psOk:
     if c.req.headBytes > cap:

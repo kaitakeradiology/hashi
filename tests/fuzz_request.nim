@@ -155,10 +155,17 @@ block:
       values.add randomToken(20)
       j = j + 1
     var data = meth & " " & target & " " & ver & CRLF
+    var sent = default(seq[string])
+    var sentValues = default(seq[string])
     var hi = 0
     while hi < names.len:
       data.add names[hi] & ": " & values[hi] & CRLF
+      if find(names[hi], '_') < 0:     # a name with an underscore is dropped
+        sent.add names[hi]
+        sentValues.add values[hi]
       hi = hi + 1
+    names = sent
+    values = sentValues
     data.add CRLF
     var req = default(Request)
     let st = parseRequestHead(data, req)

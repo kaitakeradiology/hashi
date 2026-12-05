@@ -124,7 +124,7 @@ block:
 block:
   # tchar specials must still be accepted as field-name characters. (Host last
   # so the weird header stays at index 0.)
-  let (st, r) = parse("GET / HTTP/1.1" & CRLF & "X-Weird_Name.1!~: ok" & CRLF &
+  let (st, r) = parse("GET / HTTP/1.1" & CRLF & "X-Weird.Name`1!~: ok" & CRLF &
                       "Host: x" & CRLF & CRLF)
   check st == psOk, "valid tchar field-name accepted"
   check valueAt(r, 0) == "ok", "value parsed"
@@ -440,8 +440,20 @@ block:
   for bad in ["Content_Length: 99", "content_length: 1", "Transfer_Encoding: chunked", "TRANSFER_ENCODING: x"]:
     discard facts(bad & CRLF, st)
     check st == psError, "a framing field name spelt with an underscore is rejected: " & bad
-  discard facts("X_Custom: 1" & CRLF & "Content_Type: x" & CRLF, st)
-  check st == psOk, "any other name with an underscore is kept"
+  block:
+    const head = "GET / HTTP/1.1\r\nHost: h\r\nX_Custom: 1\r\nX-Kept: 2\r\nContent_Type: x\r\n\r\n"
+    var r = default(Request)
+    var hf = default(HeadFacts)
+    check parseRequestHead(head, r, hf) == psOk and r.headers.len == 2 and
+          header(r, "X_Custom") == "" and header(r, "Content_Type") == "" and header(r, "X-Kept") == "2",
+      "any other field whose name has an underscore is dropped"
+    check parseRequestHead(head, r, hf, underscores = true) == psOk and r.headers.len == 4 and
+          header(r, "X_Custom") == "1",
+      "and kept when underscores are allowed"
+    check parseRequestHead("GET / HTTP/1.1\r\nHost: h\r\nContent_Length: 1\r\n\r\n", r, hf, underscores = true) == psError,
+      "the framing names are rejected even then"
+    check parseRequestHead("GET / HTTP/1.1\r\nHost: h\r\nX_Bad: a\x00b\r\n\r\n", r, hf) == psError,
+      "a dropped field is still held to the grammar"
   f = facts("Connection: close" & CRLF, st)
   check st == psOk and f.persistence == cpClose, "Connection: close"
   f = facts("CONNECTION: Keep-Alive" & CRLF, st)

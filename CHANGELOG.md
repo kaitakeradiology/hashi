@@ -62,6 +62,13 @@ notes.
 
 ### Changed
 
+- **Breaking:** a request header whose name holds an underscore is
+  dropped; the request is served without it. The name is valid, but
+  software that maps a header to a variable (CGI does) cannot tell
+  `X_Forwarded_For` from `X-Forwarded-For`, so the one could stand in for
+  a header that a proxy in front has removed or set. nginx drops such
+  headers by default for the same reason. `ServerConfig.underscoreHeaders`
+  keeps them.
 - **Breaking:** the before-middleware, synchronous and passive, runs
   before the request body is read, and `req.body` is empty in it. The body
   used to be read first, up to `maxBodySize`, so a client the middleware
@@ -155,8 +162,7 @@ notes.
 - `Content_Length` and `Transfer_Encoding`, the framing field names spelt
   with an underscore, are answered 400. They are valid names and framed
   nothing, but software behind the server that maps an underscore and a
-  hyphen to one character would read them as the framing fields. Other
-  names with an underscore are kept as before.
+  hyphen to one character would read them as the framing fields.
 - A 426 carries `Upgrade: websocket`, which RFC 9110 section 15.5.22
   requires of it. The 426 of a WebSocket-only listener had none.
 - A chunk-size too large for an integer is answered 400 whatever the body

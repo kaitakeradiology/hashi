@@ -76,6 +76,13 @@ type
                              ## application's own files and sockets. At the limit
                              ## the connections nearest their idle deadline are
                              ## closed to make room; see `hashi/http/connreg`.
+    underscoreHeaders*: bool ## Keep a request header whose name holds an
+                             ## underscore. Off, the default, such a header is
+                             ## dropped, as nginx does: a name like
+                             ## `X_Forwarded_For` reads as `X-Forwarded-For` to
+                             ## software that maps headers to variables.
+                             ## `Content_Length` and `Transfer_Encoding` are
+                             ## answered 400 either way.
     maxInflightBytes*: int   ## The most bytes all connections together may hold
                              ## unparsed. At it a new connection is answered 503,
                              ## and a connection still receiving a body or a

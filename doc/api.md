@@ -232,6 +232,13 @@ A request that is refused or too large gets its final status instead, and
 the body is never sent. An HTTP/1.0 request's expectation is ignored, and
 an `Expect` with any other value is answered 417.
 
+**Header names with an underscore.** A request header such as
+`X_Forwarded_For` is dropped before the middleware and the handler see the
+request, because software that maps headers to variables reads it as
+`X-Forwarded-For`. Set `ServerConfig.underscoreHeaders` to keep such
+headers. `Content_Length` and `Transfer_Encoding` are answered 400 either
+way.
+
 **Memory budget.** `maxBodySize`, `maxWsMessage` and `maxWsPayload` bound
 one connection; `maxInflightBytes` (1 GiB) bounds what all of them hold
 unparsed at once: request bytes not yet handled and WebSocket messages
