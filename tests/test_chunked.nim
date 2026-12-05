@@ -40,4 +40,19 @@ block:
   check dec("5\r\nhello\r\n0\r\nno colon\r\n\r\n")[0] == psError, "a trailer line that is no field"
   check dec("5\r\nhello\r\n0\r\nX: a\0b\r\n\r\n")[0] == psError, "a control byte in a trailer value"
 
+section "line length"
+block:
+  let ext = ";a=" & repeat('x', MaxChunkLine)
+  check dec("5" & ext & "\r\nhello\r\n0\r\n\r\n")[0] == psError, "a chunk-size line over MaxChunkLine"
+  check dec("5" & ext)[0] == psError, "decided before its CRLF arrives"
+  check dec("5;a=" & repeat('x', MaxChunkLine - 5) & "\r\nhello\r\n0\r\n\r\n") == (psOk, "hello"),
+    "a chunk-size line of exactly MaxChunkLine"
+  check dec("5\r\nhello\r\n0\r\nX: " & repeat('x', MaxChunkLine) & "\r\n\r\n")[0] == psError,
+    "a trailer line over MaxChunkLine"
+  check dec("5\r\nhello\r\n0\r\nX: " & repeat('x', MaxChunkLine))[0] == psError, "decided before its CRLF arrives"
+  var many = "5\r\nhello\r\n0\r\n"
+  for i in 0 ..< 40: many.add "X: " & repeat('x', 2000) & "\r\n"
+  check dec(many & "\r\n")[0] == psError, "a trailer section over MaxRequestHead"
+  check dec(many)[0] == psError, "decided before its end arrives"
+
 finish()

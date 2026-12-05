@@ -140,6 +140,12 @@ notes.
   The grammar allows it and it was read as decimal, but a parser that
   reads a leading zero as octal counts a different body length, which is
   how a request is smuggled past a proxy. A lone `0` is unaffected.
+- A chunk-size line, with its extensions, and a trailer field line are
+  limited to `MaxChunkLine` (4096) bytes, and a trailer section to
+  `MaxRequestHead`. Neither had a limit short of `maxBodySize`, so a
+  client could make the server buffer and rescan megabytes of extension
+  or trailer that it would then discard. Over the limit is answered 400,
+  as soon as that many bytes have arrived.
 
 ## [0.2.3] - 2026-12-01
 

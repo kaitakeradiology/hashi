@@ -744,6 +744,11 @@ proc hexVal(c: char): int =
   if c >= 'A' and c <= 'F': return c.ord - 'A'.ord + 10
   result = -1
 
+const MaxChunkLine* = 4096
+  ## The most bytes a chunk-size line, with its extensions, or one trailer
+  ## field line may hold, CRLF excluded. A trailer section is held to
+  ## `MaxRequestHead` in all.
+
 proc hasLf(data: string; start: int): bool =
   for i in start ..< data.len:
     if data[i] == '\n': return true
@@ -801,14 +806,18 @@ proc decodeChunked*(data: string; start: int; body: var string;
   ## `body` may then hold the prefix decoded so far. chunk-ext and trailer
   ## fields are checked against their grammar and then skipped (not
   ## surfaced). Lines end in CRLF: a bare LF where a line should end is
-  ## `psError`, never a wait for more bytes.
+  ## `psError`, never a wait for more bytes. A chunk-size line or trailer
+  ## line over `MaxChunkLine` bytes, and a trailer section over
+  ## `MaxRequestHead`, are `psError` as soon as that many bytes are here.
   var pos = start
   while true:
     let lineEnd = findCrlf(data, pos)
     if lineEnd < 0:
-      if hasLf(data, pos):
-        return (psError, 0)               # a bare LF ends no line
+      if hasLf(data, pos) or data.len - pos > MaxChunkLine + 1:
+        return (psError, 0)               # a bare LF ends no line; nor is it this long
       return (psIncomplete, pos - start)  # size line not fully here yet
+    if lineEnd - pos > MaxChunkLine:
+      return (psError, 0)
     # chunk-size = 1*HEXDIG, up to the chunk-ext or CRLF
     var size = 0
     var k = pos
@@ -832,11 +841,14 @@ proc decodeChunked*(data: string; start: int; body: var string;
       while true:
         let tEnd = findCrlf(data, tpos)
         if tEnd < 0:
-          if hasLf(data, tpos):
-            return (psError, 0)           # a bare LF ends no line
+          if hasLf(data, tpos) or data.len - tpos > MaxChunkLine + 1 or
+             data.len - lineEnd > MaxRequestHead:
+            return (psError, 0)           # a bare LF ends no line; nor is it this long
           return (psIncomplete, pos - start)
         if tEnd == tpos:                  # empty line ends the trailers
           return (psOk, tEnd + 2 - start)
+        if tEnd - tpos > MaxChunkLine or tEnd - lineEnd > MaxRequestHead:
+          return (psError, 0)
         var field = default(Header)
         if not parseField(data, tpos, tEnd, field):
           return (psError, 0)             # a trailer line that is no field
