@@ -134,6 +134,15 @@ buffered. When the refused request's body has already arrived whole it is
 discarded and the connection carries on; otherwise the response is sent
 with `Connection: close`. A stream predicate is asked at the same point
 and sees an empty body too.
+
+Nothing a before-middleware leaves in a thread variable reaches the
+handler reliably. The server may wait for the body between the two, and
+while it waits the worker runs other requests' middleware, which
+overwrites the variable; the handler may also resume on another worker.
+This holds for the synchronous chain too, whenever the body has not all
+arrived with the header section. Pass such a value as a request attribute
+(below), set from a passive before-middleware.
+
 `addAfterMiddleware` sees every response, including errors, and is the
 place for security headers. Middleware must not raise.
 

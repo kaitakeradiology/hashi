@@ -67,6 +67,12 @@ notes.
   used to be read first, up to `maxBodySize`, so a client the middleware
   was about to refuse could make the server buffer a whole body. A
   middleware that read the body must move that check into its handlers.
+  A middleware that leaves a value in a thread variable for the handler
+  must pass it as a request attribute instead (`setAttr` in a passive
+  before-middleware, `attr` in the handler): the server may now wait for
+  the body between the two, other requests' middleware runs on that
+  worker meanwhile, and the handler then reads their value. That was safe
+  for a synchronous middleware while nothing suspended in between.
   A refused request whose body has already arrived whole is answered and
   the connection carries on; otherwise the response is sent with
   `Connection: close` and the connection lingers. A stream or SSE
