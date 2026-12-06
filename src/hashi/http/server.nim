@@ -742,7 +742,10 @@ proc awaitBody(c: Conn; need: var int): BodyOutcome {.passive.} =
 
 proc shouldClose(facts: HeadFacts; version: HttpVersion): bool =
   ## An explicit `Connection` header wins; otherwise HTTP/1.1 keeps alive and
-  ## HTTP/1.0 closes (RFC 9112 §9.3).
+  ## HTTP/1.0 closes (RFC 9112 §9.3). An HTTP/1.0 request with a
+  ## Transfer-Encoding always closes: its framing is not to be trusted
+  ## (RFC 9112 §6.1).
+  if version == Http10 and facts.framing.kind == bkChunked: return true
   case facts.persistence
   of cpClose: result = true
   of cpKeepAlive: result = false

@@ -154,6 +154,10 @@ notes.
 
 ### Fixed
 
+- An HTTP/1.0 request with a `Transfer-Encoding` field ends its
+  connection after the response (RFC 9112 section 6.1). With
+  `Connection: keep-alive` the connection was kept, and what followed the
+  chunked body on it was read as the next request.
 - The trailer section of a chunked request body is checked a line at a
   time as it arrives. Every read checked all of it again from the last
   chunk on, so a client sending 64 KiB of short trailer fields a few

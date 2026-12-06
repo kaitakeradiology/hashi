@@ -549,6 +549,25 @@ proc trailersInPieces() {.passive.} =
   check endsWith(c.acc, "\r\n\r\nok"), "the second request answered in turn"
   check inflightBytes() == start, countMsg("after EOF", inflightBytes(), start)
 
+proc oldVersionChunked() {.passive.} =
+  section "an HTTP/1.0 request with Transfer-Encoding ends the connection"
+  let start = inflightBytes()
+  let behind = "GET /ok HTTP/1.1\r\nHost: localhost\r\n\r\n"
+  let c = newClient()
+  send(c, "POST /big HTTP/1.0\r\nHost: localhost\r\nConnection: keep-alive\r\n" &
+          "Transfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n0\r\n\r\n" & behind)
+  finishClient(c)
+  check statusOf(c.acc) == 200 and endsWith(c.acc, "\r\n\r\nabc"),
+        "it is answered, and nothing behind it is"
+  check closesConn(c.acc), "with Connection: close"
+  let k = newClient()
+  send(k, "POST /big HTTP/1.0\r\nHost: localhost\r\nConnection: keep-alive\r\n" &
+          "Content-Length: 3\r\n\r\nabc" & behind)
+  finishClient(k)
+  check countOf(k.acc, " 200") == 2 and endsWith(k.acc, "\r\n\r\nok"),
+        "one with a Content-Length keeps it, as asked"
+  check inflightBytes() == start, countMsg("after EOF", inflightBytes(), start)
+
 proc answered(what, request: string; status: int) {.passive.} =
   section what
   let start = inflightBytes()
@@ -1045,6 +1064,7 @@ proc runAll() {.passive.} =
   chunkedLarge()
   chunkedMixed()
   trailersInPieces()
+  oldVersionChunked()
   chunkedAtLimit(0, 200)
   chunkedAtLimit(1, 400)
   answered("a malformed request: 400",
