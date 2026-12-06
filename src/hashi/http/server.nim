@@ -1195,6 +1195,8 @@ proc handleConn(fd: cint; extraIdx: int) {.passive.} =
     if c.linger and serverConfigView()[].lingerMs > 0 and tryEnterLinger():
       c.acc = ""
       clear(c.req)
+      c.bodyParts = @[]
+      c.partsLen = 0
       shutdownWrite(fd)
       drainLinger(c)
       leaveLinger()
