@@ -147,8 +147,8 @@ notes.
   the budget, and holds more than 64 KiB (or `maxRequestHead`), is ended:
   a request is answered 503 and a WebSocket is closed with 1013.
   `overBudgetTotal` counts them.
-- CI is pinned to Nimony `51aa83ad`, was `d5b04a3e`. hashi's source needed
-  no change. Nimony now rejects an unused local (nim-lang/nimony#3276), so
+- CI is pinned to Nimony `20fbc9e5`, was `d5b04a3e`, and bootstraps it with
+  Nim 2.4.2, was 2.2.10. hashi's source needed no change. Nimony now rejects an unused local (nim-lang/nimony#3276), so
   an application built with it may need unused `let`, `var` and `const`
   declarations removed.
 
