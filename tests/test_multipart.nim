@@ -163,4 +163,51 @@ block:
   req.body = "{}"
   check parseMultipart(req).len == 0, "non-multipart request -> empty seq"
 
+section "scanMultipartForm leaves the data in the body"
+
+block:
+  let body = "--B" & CRLF &
+             "Content-Disposition: form-data; name=\"note\"" & CRLF & CRLF &
+             "hello" & CRLF &
+             "--B" & CRLF &
+             "Content-Disposition: form-data; name=\"empty\"" & CRLF & CRLF &
+             CRLF &
+             "--B" & CRLF &
+             "Content-Disposition: form-data; name=\"file\"; filename=\"a.bin\"" & CRLF &
+             "Content-Type: application/octet-stream" & CRLF & CRLF &
+             "one" & CRLF & "--Bogus" & CRLF & "two" & CRLF &
+             "--B--" & CRLF
+  let spans = scanMultipartForm(body, "B")
+  let parts = parseMultipartForm(body, "B")
+  check spans.len == 3 and parts.len == 3, "three parts either way"
+  if spans.len == 3 and parts.len == 3:
+    check spans[0].name == "note" and spans[0].filename == "" and spans[0].contentType == "",
+          "a field's name, with no filename or type"
+    check spans[0].size == 5 and substr(body, spans[0].first, spans[0].first + 4) == "hello",
+          "its data found in the body"
+    check spans[1].name == "empty" and spans[1].size == 0, "a part without data has size 0"
+    check spans[2].filename == "a.bin" and spans[2].contentType == "application/octet-stream",
+          "a file's filename and type"
+    var same = true
+    for i in 0 ..< 3:
+      if substr(body, spans[i].first, spans[i].first + spans[i].size - 1) != parts[i].data or
+         spans[i].name != parts[i].name:
+        same = false
+    check same, "each span covers what parseMultipartForm copies"
+  check scanMultipartForm("--B" & CRLF & "no blank line", "B").len == 0, "a truncated part: none"
+  check scanMultipartForm(body, "").len == 0, "no boundary: none"
+
+block:
+  var req = default(Request)
+  req.httpMethod = "POST"
+  req.target = "/upload"
+  req.version = Http11
+  req.headers = @[Header(name: "Content-Type", value: "multipart/form-data; boundary=B")]
+  req.body = "--B" & CRLF & "Content-Disposition: form-data; name=\"f\"" & CRLF & CRLF &
+             "data" & CRLF & "--B--" & CRLF
+  let spans = scanMultipart(req)
+  check spans.len == 1 and spans[0].size == 4 and
+        substr(req.body, spans[0].first, spans[0].first + 3) == "data",
+        "scanMultipart reads the boundary from the request"
+
 finish()

@@ -10,6 +10,11 @@ notes.
 
 ### Added
 
+- `scanMultipart` and `scanMultipartForm` find the parts of a
+  `multipart/form-data` body without copying their data: each `PartSpan`
+  gives the part's names and where its data lies in the body.
+  `parseMultipart` copies every part's data, so a file upload was held
+  twice while its handler ran.
 - `addAsyncBeforeMiddleware` registers a pre-dispatch middleware that may
   suspend. `addBeforeMiddleware` takes a synchronous proc, so a check that
   waits on I/O, such as a session lookup in a database, blocked its worker

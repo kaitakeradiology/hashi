@@ -26,6 +26,16 @@ type
     data*: string          ## Raw part body. The CRLF just before the boundary is stripped;
                            ## internal CRLFs (blank lines, multi-line text) are not.
 
+  PartSpan* = object
+    ## One part of a `multipart/form-data` body, with its data left where it
+    ## is in the body: bytes `first ..< first + size`. For an upload too
+    ## large to hold twice.
+    name*: string         ## As `Part.name`.
+    filename*: string     ## As `Part.filename`.
+    contentType*: string  ## As `Part.contentType`.
+    first*: int           ## Index in the body of the part's first data byte.
+    size*: int            ## How many bytes of data the part has.
+
 proc paramValue(s: string; key: string): string =
   ## Find the value of parameter `key` in a `;`-separated parameter list (a
   ## Content-Type or Content-Disposition header value, e.g.
@@ -106,9 +116,10 @@ proc splitHeaderField(line: string; hname, hvalue: var string): bool =
   hvalue = strip(substr(line, colon + 1))
   result = true
 
-proc parseMultipartForm*(body, boundary: string): seq[Part] =
-  ## Parse a `multipart/form-data` body (RFC 7578) delimited by `boundary`
-  ## (as returned by `parseBoundary`, without the leading `--`).
+proc scanMultipartForm*(body, boundary: string): seq[PartSpan] =
+  ## Find the parts of a `multipart/form-data` body (RFC 7578) delimited by
+  ## `boundary` (as returned by `parseBoundary`, without the leading `--`),
+  ## without copying their data.
   ##
   ## Body layout per part: `--boundary CRLF` then header lines (`name:
   ## value CRLF`) up to a blank `CRLF CRLF`, then the part body, up to the
@@ -152,9 +163,9 @@ proc parseMultipartForm*(body, boundary: string): seq[Part] =
     let nextDelim = find(body, partEnd, dataStart)
     if nextDelim < 0:
       break                                  # unterminated final part — stop
-    let partData = substr(body, dataStart, nextDelim - 1)
 
-    var part = Part(name: "", filename: "", contentType: "", data: partData)
+    var part = PartSpan(name: "", filename: "", contentType: "",
+                        first: dataStart, size: nextDelim - dataStart)
     let lines = splitHeaderLines(headerBlock)
     var li = 0
     while li < lines.len:
@@ -170,6 +181,21 @@ proc parseMultipartForm*(body, boundary: string): seq[Part] =
     result.add part
 
     pos = nextDelim + partEnd.len            # step past CRLF + this boundary's text
+
+proc parseMultipartForm*(body, boundary: string): seq[Part] =
+  ## `scanMultipartForm` with each part's data copied out of `body`.
+  result = @[]
+  let spans = scanMultipartForm(body, boundary)
+  for i in 0 ..< spans.len:
+    let data = substr(body, spans[i].first, spans[i].first + spans[i].size - 1)
+    result.add Part(name: spans[i].name, filename: spans[i].filename,
+                    contentType: spans[i].contentType, data: data)
+
+proc scanMultipart*(req: Request): seq[PartSpan] =
+  ## Convenience: read the boundary from `req`'s Content-Type header and
+  ## scan `req.body`. Empty seq as for `parseMultipart`.
+  let boundary = parseBoundary(header(req, "Content-Type"))
+  result = scanMultipartForm(req.body, boundary)
 
 proc parseMultipart*(req: Request): seq[Part] =
   ## Convenience: read the boundary from `req`'s Content-Type header and

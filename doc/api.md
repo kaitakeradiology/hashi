@@ -381,6 +381,11 @@ when both match a request, the stream handler takes it.
 the parts of a `multipart/form-data` body (RFC 7578). Malformed input stops
 the parse and returns the parts read cleanly so far; nothing raises.
 
+Each `Part` holds a copy of its data. For an upload too large to hold
+twice, `scanMultipart(req)` returns a `PartSpan` per part instead, with
+the same names and the place of the data in `req.body`: `size` bytes from
+index `first`.
+
 ## Examples
 
 - [`hello.nim`](../examples/hello.nim): two routes and the access log.
