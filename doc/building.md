@@ -9,8 +9,8 @@ module, which links aws-lc.
 
 ## What you need
 
-- Nim 2.2 (`nim`) and a C compiler, only to bootstrap Nimony. CI uses
-  2.2.10, which bootstraps the pinned Nimony without any flags.
+- Nim 2.4 (`nim`) and a C compiler, only to bootstrap Nimony. CI uses
+  2.4.2, which bootstraps the pinned Nimony without any flags.
 - Nimony: <https://github.com/nim-lang/nimony>.
 - For TLS only: aws-lc, built from source (`git`, `cmake` and a C and C++
   compiler). See "TLS" below.
@@ -141,7 +141,7 @@ clones Nimony at the pinned commit, bootstraps it with the Nim 2 install you
 name, clones hashi's committed tree and runs the same steps:
 
 ```
-tests/clean_build /path/to/nim-2.2.x
+tests/clean_build /path/to/nim-2.4.x
 ```
 
 Use it before bumping the pin or changing this document; it proves the

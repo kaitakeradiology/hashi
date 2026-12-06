@@ -15,7 +15,7 @@ on:
 
 env:
   NIMONY_REF: 51aa83adefe425639acf8b709a8cc2be6c9f9daa
-  NIM_VERSION: '2.2.10'
+  NIM_VERSION: '2.4.2'
 
 jobs:
   suite:

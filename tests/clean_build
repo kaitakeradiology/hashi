@@ -7,8 +7,8 @@
 # of the public CI job, for checking a pin bump or a build-doc change before
 # pushing.
 #
-#   tests/clean_build /path/to/nim-2.2.x        # a Nim 2 install dir (has bin/nim)
-#   NIMONY_REF=<sha> tests/clean_build /path/to/nim-2.2.x
+#   tests/clean_build /path/to/nim-2.4.x        # a Nim 2 install dir (has bin/nim)
+#   NIMONY_REF=<sha> tests/clean_build /path/to/nim-2.4.x
 #
 # Needs bubblewrap (`bwrap`) and network access for the Nimony clone. Takes
 # about half an hour, most of it the Nimony clone and bootstrap.
