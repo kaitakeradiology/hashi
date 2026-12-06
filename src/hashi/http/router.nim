@@ -274,8 +274,8 @@ proc runBefore*(r: Router; req: Request): Opt[Response] =
   ## async route step between `before` and the route handler (see
   ## `hashi/http/server`'s `dispatchAsync`) while sharing this one chain
   ## definition with `dispatchFull`.
-  for i in 0 ..< r.before.len:
-    let sc = r.before[i](req)
+  for m in r.before:
+    let sc = m(req)
     if sc.isSome:
       return sc
   result = none[Response]()
@@ -283,8 +283,8 @@ proc runBefore*(r: Router; req: Request): Opt[Response] =
 proc runAfter*(r: Router; req: Request; resp: sink Response): Response =
   ## Thread `resp` through the after-chain in order.
   result = resp
-  for i in 0 ..< r.after.len:
-    result = r.after[i](req, result)
+  for m in r.after:
+    result = m(req, result)
 
 proc dispatchFull*(r: Router; req: Request): Response =
   ## The full request pipeline: before-middleware (short-circuit aware) → route
