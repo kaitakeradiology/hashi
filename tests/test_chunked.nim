@@ -166,4 +166,43 @@ block:
   check fed(full)[0] == (if decodeChunked(joined, 0, b2)[0] == psError: psError else: psIncomplete),
         "and the limit falls at the same byte either way"
 
+section "a body over the limit is told from a malformed one"
+block:
+  var body = ""
+  var at = default(ChunkProgress)
+  check decodeChunked("5\r\nhello\r\n0\r\n\r\n", 0, body, at, 4)[0] == psError and at.overLimit,
+        "a chunk larger than the limit"
+  body = ""
+  at = default(ChunkProgress)
+  check decodeChunked("3\r\nabc\r\n3\r\ndef\r\n0\r\n\r\n", 0, body, at, 5)[0] == psError and at.overLimit,
+        "chunks that pass it together"
+  body = ""
+  at = default(ChunkProgress)
+  check decodeChunked("FFFFFFFF\r\nhello", 0, body, at, 5)[0] == psError and at.overLimit,
+        "a chunk-size far over it"
+  body = ""
+  at = default(ChunkProgress)
+  check decodeChunked("FFFFFFFFFFFFFFFF0\r\nhello\r\n0\r\n\r\n", 0, body, at, 5)[0] == psError and not at.overLimit,
+        "a chunk-size no integer holds is malformed"
+  body = ""
+  at = default(ChunkProgress)
+  check decodeChunked("FFFFFFFFFFFFFFFFFF\r\n", 0, body, at, high(int))[0] == psError and not at.overLimit,
+        "whatever the limit"
+  body = ""
+  at = default(ChunkProgress)
+  check decodeChunked("FFFFFFFFzz\r\n", 0, body, at, 5)[0] == psError and not at.overLimit,
+        "a chunk-size line that is over the limit and malformed is malformed"
+  body = ""
+  at = default(ChunkProgress)
+  check decodeChunked("5\r\nhello\r\n0\r\n\r\n", 0, body, at, 5)[0] == psOk and not at.overLimit,
+        "a body of exactly the limit is not over it"
+  body = ""
+  at = default(ChunkProgress)
+  check decodeChunked("zz\r\n", 0, body, at, 5)[0] == psError and not at.overLimit,
+        "a malformed chunk-size is not a body over the limit"
+  body = ""
+  at = default(ChunkProgress)
+  check decodeChunked("3\r\nabcXX", 0, body, at, 5)[0] == psError and not at.overLimit,
+        "nor is chunk-data without its CRLF"
+
 finish()

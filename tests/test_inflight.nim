@@ -1066,7 +1066,7 @@ proc runAll() {.passive.} =
   trailersInPieces()
   oldVersionChunked()
   chunkedAtLimit(0, 200)
-  chunkedAtLimit(1, 400)
+  chunkedAtLimit(1, 413)
   answered("a malformed request: 400",
            "GET /ok HTTP/1.1\r\nHost: localhost\r\nno colon here\r\n\r\ntrailing bytes", 400)
   answered("a body over maxBodySize: 413",

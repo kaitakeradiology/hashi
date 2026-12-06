@@ -313,7 +313,7 @@ type
     boOk        ## `c.req.body` is filled; `need` is the request's total length
     boClosed
     boBad       ## ambiguous framing or a malformed chunked body
-    boTooBig    ## Content-Length over the request's limit (`bodyLimitFor`)
+    boTooBig    ## the body is longer than the request's limit (`bodyLimitFor`)
     boBusy      ## still arriving with the in-flight total at `maxInflightBytes`
     boSlow      ## still arriving at its deadline (`bodyTimeoutMs`)
     boRefused   ## not read: the pre-dispatch middleware answered the request
@@ -699,7 +699,7 @@ proc bodyNow(c: Conn; need: var int): BodyOutcome =
           result = if bodyJoin(c): boOk else: boBusy
           done = true
         elif cr[0] == psError:
-          result = boBad
+          result = if c.chunk.overLimit: boTooBig else: boBad
           done = true
         else:
           cutOut(c.acc, c.req.headBytes, cr[1])

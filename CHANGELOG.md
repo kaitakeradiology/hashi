@@ -154,6 +154,10 @@ notes.
 
 ### Fixed
 
+- A chunked request body over its limit is answered 413, as a
+  `Content-Length` over the limit is. It was answered 400, as if it were
+  malformed. `ChunkProgress.overLimit` tells the two apart for a caller
+  of `decodeChunked`.
 - An HTTP/1.0 request with a `Transfer-Encoding` field ends its
   connection after the response (RFC 9112 section 6.1). With
   `Connection: keep-alive` the connection was kept, and what followed the

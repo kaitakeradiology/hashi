@@ -114,9 +114,10 @@ const MaxBodySize* = 64 * 1024 * 1024
   ## chunked body. A DoS guard mirroring the WebSocket layer's
   ## MaxWsPayload/MaxWsMessage. A Content-Length above this is rejected by the
   ## driver (413); a chunk-size or cumulative chunked body above this is
-  ## rejected here in `decodeChunked` (psError → driver replies 400) *before*
-  ## any allocation or `dataStart + size` arithmetic, which also forecloses the
-  ## int64 overflow a 16+ HEXDIG chunk-size would otherwise cause.
+  ## rejected here in `decodeChunked` (psError, with `ChunkProgress.overLimit`
+  ## set where there is one → the driver replies 413) *before*
+  ## any allocation or `dataStart + size` arithmetic. A chunk-size no integer
+  ## holds is rejected as malformed (the driver replies 400).
 
 proc isOWS(c: char): bool =
   ## RFC 9110 OWS: optional whitespace = space or horizontal tab.
@@ -885,6 +886,9 @@ type ChunkProgress* = object
   inData*: bool    ## Inside a chunk: `left` bytes of its data come next,
                    ## then its CRLF.
   left*: int       ## See `inData`.
+  overLimit*: bool   ## The decoding ended in `psError` because the body is
+                     ## longer than the limit, not because it is malformed.
+                     ## A chunk-size no integer holds is malformed.
   inTrailers*: bool  ## Past the last chunk, in the trailer section.
   trailerSeen*: int  ## How much of the trailer section has been consumed,
                      ## from the CRLF of the last-chunk line on.
@@ -957,8 +961,6 @@ proc decodeChunkedAt(data: string; start: int; body: var string; maxBody: int;
       if size > (high(int) - v) div 16:
         return (psError, 0)               # no integer holds it
       size = size * 16 + v
-      if size > maxBody:
-        return (psError, 0)               # oversized chunk-size (DoS / pre-overflow guard)
       any = true
       k = k + 1
     if not any:
@@ -967,6 +969,7 @@ proc decodeChunkedAt(data: string; start: int; body: var string; maxBody: int;
       return trailersAt(data, start, lineEnd + 2, lineEnd, pos, at, partial)
     else:
       if size > maxBody - body.len:
+        at.overLimit = true
         return (psError, 0)               # cumulative chunked body over cap (DoS guard)
       let dataStart = lineEnd + 2
       if size > data.len - dataStart - 2:

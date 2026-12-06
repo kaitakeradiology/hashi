@@ -132,7 +132,7 @@ proc run() {.passive.} =
   check startsWith(post("/upload/a", 5001), "413"), "one byte over is answered 413"
   check startsWith(post("/upload/a", 400_000, false), "413"), "before any of the body is sent"
   check postChunked("/upload/a", 3000) == "200", "a chunked body within it is served"
-  check postChunked("/upload/a", 5001) != "200", "a chunked body over it is not (" & postChunked("/upload/a", 5001) & ")"
+  check postChunked("/upload/a", 5001) == "413", "a chunked body over it is answered 413 (" & postChunked("/upload/a", 5001) & ")"
   check postChunked("/len", 3000) != "200", "nor one over maxBodySize elsewhere"
 
   section "a pattern may allow less"
