@@ -541,6 +541,11 @@ proc clientTask() {.passive.} =
     let ms = int((getMonoTime() - t0).inMilliseconds)
     check closed, "a handshake sent a byte at a time is closed"
     check ms >= 500 and ms < 2500, "once headTimeoutMs passes (" & $ms & " ms)"
+    # The client sees the close before the handler that counts it has run.
+    var waited = 0
+    while headTimeoutsTotal() < 1'i64 and waited < 1000:
+      sleepMs(10)
+      waited = waited + 10
     check headTimeoutsTotal() >= 1'i64, "and counted"
     discard close(fd)
   block:
