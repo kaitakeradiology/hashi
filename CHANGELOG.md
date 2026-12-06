@@ -158,6 +158,8 @@ notes.
   `Content-Length` over the limit is. It was answered 400, as if it were
   malformed. `ChunkProgress.overLimit` tells the two apart for a caller
   of `decodeChunked`.
+- A request whose body cannot be read for want of memory is answered 503.
+  One case closed the connection without a response.
 - An HTTP/1.0 request with a `Transfer-Encoding` field ends its
   connection after the response (RFC 9112 section 6.1). With
   `Connection: keep-alive` the connection was kept, and what followed the

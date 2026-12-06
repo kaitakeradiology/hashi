@@ -364,6 +364,9 @@ proc take(c: Conn; n: int) =
     c.bodyHeld = c.bodyHeld + b
   if n > b: appendBytes(c.acc, addr c.rbuf[b], n - b)
 
+const NoRoom = -3
+  ## `fillNow`'s answer when there is no memory to read a body into.
+
 proc bodyFillNow(c: Conn): int =
   ## `fillNow` for a body being read into `c.req.body` on a connection
   ## without TLS: the socket's bytes go straight onto its end, and never
@@ -371,7 +374,7 @@ proc bodyFillNow(c: Conn): int =
   let n = min(c.bodyWant, BodyRead)
   let old = c.req.body.len
   let p = beginStore(c.req.body, old + n, old)
-  if p == nil: return -1
+  if p == nil: return NoRoom
   result = readNow(c.fd, p, n)
   endStore(c.req.body)
   c.req.body.setLen(old + max(result, 0))
@@ -662,6 +665,7 @@ proc bodyNow(c: Conn; need: var int): BodyOutcome =
     while c.bodyWant > 0:
       let n = fillNow(c)
       if n == ReadLater: return boMore
+      if n == NoRoom: return boBusy
       if n <= 0: return boClosed
       if c.bodyWant > 0 and bodyOverBudget(c): return boBusy
     result = boOk
@@ -713,6 +717,9 @@ proc bodyNow(c: Conn; need: var int): BodyOutcome =
         let n = fillNow(c)
         if n == ReadLater:
           result = boMore
+          done = true
+        elif n == NoRoom:
+          result = boBusy
           done = true
         elif n <= 0:
           done = true
