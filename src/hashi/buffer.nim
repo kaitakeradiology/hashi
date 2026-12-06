@@ -3,7 +3,7 @@
 ## The connection drivers accumulate reads into a string and hand parsers
 ## the front of it. Nimony's string is small-string-optimised, so bytes
 ## cannot be written through `addr s[i]`; these helpers use the string's
-## own bulk-store primitives to append, drop and copy in one `copyMem`
+## own bulk-store primitives to append, drop, cut and copy in one `copyMem`
 ## each, instead of a byte at a time, and find line ends with `memchr`.
 
 proc appendBytes*(s: var string; src: pointer; n: int) =
@@ -24,6 +24,20 @@ proc dropPrefix*(s: var string; n: int) =
   let p = beginStore(s, s.len, 0)
   moveMem(p, cast[pointer](cast[uint](p) + uint(n)), keep)
   s.setLen(keep)
+  endStore(s)
+
+proc cutOut*(s: var string; at, n: int) =
+  ## Discard the `n` bytes of `s` from `at` in place, closing the gap. A cut
+  ## that runs past the end takes the rest; one that begins there, or
+  ## before the start, does nothing.
+  if n <= 0 or at < 0 or at >= s.len: return
+  if n >= s.len - at:
+    s.setLen(at)
+    return
+  let keep = s.len - at - n
+  let p = beginStore(s, s.len, at)
+  moveMem(p, cast[pointer](cast[uint](p) + uint(n)), keep)
+  s.setLen(at + keep)
   endStore(s)
 
 proc copyOut*(dst: pointer; s: string; start, n: int) =

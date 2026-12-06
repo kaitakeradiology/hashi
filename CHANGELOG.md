@@ -71,6 +71,16 @@ notes.
   grew by reallocation, and then copied out, so a 64 MiB upload held about
   four times its size and now holds it once. `maxInflightBytes` counts
   such a body where it lies.
+- A chunked request body is decoded as it arrives, and the data of a
+  chunk is read into `req.body` itself. The undecoded chunks were kept
+  in the connection's buffer until the last had come, beside the body
+  decoded from them, and a chunk was not decoded until all of it was
+  there. A 64 MiB upload sent as one chunk held about seven times its
+  size and now holds it once; sent in small chunks it held about ten
+  times and now holds five, the rest being the body's own growth.
+  `maxInflightBytes` counts a decoded chunk as its data, without the
+  chunk-size line. `decodeChunked` gains a form that takes a
+  `ChunkProgress` and decodes a chunk whose data is not all there.
 - A request that no passive handler claims is routed without being
   copied, and the response of a passive handler or of a before-middleware
   is moved to the after-middleware, not copied. Each copy took the body

@@ -8,6 +8,7 @@
 ##   ../nimony/bin/nimony c -r tests/fuzz_chunked.nim
 import std/syncio
 import hashi/http/request   # decodeChunked, ParseStatus, MaxBodySize
+import hashi/buffer
 import testkit
 import fuzzkit
 
@@ -54,6 +55,38 @@ proc encodeChunked(chunks: seq[string]): string =
     t = t - 1
   result.add "\r\n"
 
+proc piecewise(data: string; cap: int): (ParseStatus, string, int) =
+  ## Decode `data` as it would arrive in pieces of random length, each pass
+  ## taking what it can and the next beginning where it stopped.
+  var acc = ""
+  var body = ""
+  var at = default(ChunkProgress)
+  var total = 0
+  var fedTo = 0
+  result = (psIncomplete, "", 0)
+  var going = true
+  while going:
+    let n = if fedTo >= data.len: 0 else: 1 + rnd(min(data.len - fedTo, 24))
+    acc.add substr(data, fedTo, fedTo + n - 1)
+    fedTo = fedTo + n
+    let r = decodeChunked(acc, 0, body, at, cap)
+    if r[0] == psOk:
+      result = (psOk, body, total + r[1])
+      going = false
+    elif r[0] == psError:
+      result = (psError, body, 0)
+      going = false
+    else:
+      if r[1] < 0 or r[1] > acc.len:
+        result = (psError, body, -1)
+        going = false
+      else:
+        dropPrefix(acc, r[1])
+        total = total + r[1]
+        if fedTo >= data.len:
+          result = (psIncomplete, body, total)
+          going = false
+
 # ── arm 1: invariants on arbitrary bytes ───────────────────────────────────
 section "decodeChunked invariants (random bytes)"
 block:
@@ -77,6 +110,12 @@ block:
     let cap = if rnd(4) == 0: 1 + rnd(32) else: MaxBodySize
     var body = ""
     let r = decodeChunked(data, 0, body, cap)
+    # Taken as it arrives, in pieces that end anywhere, the same bytes get
+    # the same answer.
+    let p = piecewise(data, cap)
+    if p[0] != r[0]: bad = bad + 1
+    elif r[0] == psOk and (p[1] != body or p[2] != r[1]): bad = bad + 1
+    if p[1].len > cap: bad = bad + 1
     if r[0] == psOk:
       okc = okc + 1
       if not (r[1] > 0 and r[1] <= data.len): bad = bad + 1
@@ -114,6 +153,7 @@ block:
     if r[0] != psOk: bad = bad + 1
     elif r[1] != data.len: bad = bad + 1
     elif body != expected: bad = bad + 1
+    if piecewise(data, MaxBodySize) != (psOk, expected, data.len): bad = bad + 1
     # Split-and-resume equals one pass: decode a prefix, then resume at the
     # reported offset with the same body — the driver's linear decode.
     let s = rnd(data.len + 1)

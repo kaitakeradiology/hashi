@@ -335,9 +335,10 @@ proc chunkedInPieces() {.passive.} =
   send(c, head)
   sleepMs(20)
   send(c, first)
-  let mid = settle(start + int64(head.len + first.len))
-  check mid == start + int64(head.len + first.len),
-        countMsg("part-way through the body", mid, start + int64(head.len + first.len))
+  # A decoded chunk is held as its data alone: the framing has gone.
+  let mid = settle(start + int64(head.len + 5))
+  check mid == start + int64(head.len + 5),
+        countMsg("part-way through the body", mid, start + int64(head.len + 5))
   sleepMs(20)
   send(c, "6\r\n world\r\n")
   sleepMs(20)
@@ -417,6 +418,72 @@ proc lengthLarge() {.passive.} =
   check statusOf(c.acc) == 200 and at > 0, "answered 200"
   check at > 0 and c.acc.len >= at + 4 + total and substr(c.acc, at + 4, at + 3 + total) == body,
         "every byte echoed in place"
+  check endsWith(c.acc, "\r\n\r\nok"), "the request behind it answered in turn"
+  check inflightBytes() == start, countMsg("after EOF", inflightBytes(), start)
+
+proc chunkInPieces() {.passive.} =
+  section "one chunk of a chunked body arriving in separate writes"
+  let start = inflightBytes()
+  let c = newClient()
+  let head = "POST /big HTTP/1.1\r\nHost: localhost\r\nTransfer-Encoding: chunked\r\n\r\n"
+  let data = filled(500, 'm') & filled(500, 'n')
+  send(c, head & "3e8;note=x\r\n" & substr(data, 0, 299))
+  let first = settle(start + int64(head.len + 300))
+  check first == start + int64(head.len + 300),
+        countMsg("with part of the chunk", first, start + int64(head.len + 300))
+  sleepMs(20)
+  send(c, substr(data, 300, 999))
+  let whole = settle(start + int64(head.len + 1000))
+  check whole == start + int64(head.len + 1000),
+        countMsg("with all of its data", whole, start + int64(head.len + 1000))
+  sleepMs(20)
+  # The chunk's CRLF, the last chunk, and a request behind them.
+  send(c, "\r\n0\r\n\r\nGET /ok HTTP/1.1\r\nHost: localhost\r\n\r\n")
+  finishClient(c)
+  check countOf(c.acc, "HTTP/1.1 200") == 2, "both answered 200"
+  check countOf(c.acc, "\r\n\r\n" & data & "HTTP/1.1 200") == 1,
+        "the body echoed whole, without the request behind it"
+  check endsWith(c.acc, "\r\n\r\nok"), "the second request answered in turn"
+  check inflightBytes() == start, countMsg("after EOF", inflightBytes(), start)
+
+proc chunkedAbandoned() {.passive.} =
+  section "a chunked body abandoned inside a chunk"
+  let start = inflightBytes()
+  let c = newClient()
+  let head = "POST /big HTTP/1.1\r\nHost: localhost\r\nTransfer-Encoding: chunked\r\n\r\n"
+  send(c, head & "3\r\nabc\r\n7d0\r\n" & filled(100, 'x'))
+  sleepMs(20)
+  send(c, filled(400, 'y'))
+  let mid = settle(start + int64(head.len + 503))
+  check mid == start + int64(head.len + 503),
+        countMsg("part-way through the second chunk", mid, start + int64(head.len + 503))
+  finishClient(c)
+  check c.acc.len == 0, "no response to half a request"
+  check inflightBytes() == start, countMsg("after EOF", inflightBytes(), start)
+
+proc chunkedLarge() {.passive.} =
+  section "a chunked body of large and small chunks comes through whole"
+  let start = inflightBytes()
+  let c = newClient()
+  const total = 700_001
+  var body = newStringOfCap(total)
+  for i in 0 ..< total: body.add char(ord('!') + (i * 11 + i div 239) mod 90)
+  # 0x7a120 = 500000 bytes in one chunk, then the rest in chunks of 4096.
+  var wire = "7a120\r\n" & substr(body, 0, 499_999) & "\r\n"
+  var at = 500_000
+  while at < total:
+    let n = min(4096, total - at)
+    wire.add toHex(BiggestInt(n), 4) & "\r\n" & substr(body, at, at + n - 1) & "\r\n"
+    at = at + n
+  wire.add "0\r\nX-Sum: 1\r\n\r\n"
+  sendAll(c, "POST /large HTTP/1.1\r\nHost: localhost\r\nTransfer-Encoding: chunked\r\n\r\n" &
+             wire & "GET /ok HTTP/1.1\r\nHost: localhost\r\n\r\n")
+  check c.sendErr == 0, "every write was taken"
+  finishClient(c)
+  let split = find(c.acc, "\r\n\r\n")
+  check statusOf(c.acc) == 200 and split > 0, "answered 200"
+  check split > 0 and c.acc.len >= split + 4 + total and
+        substr(c.acc, split + 4, split + 3 + total) == body, "every byte echoed in place"
   check endsWith(c.acc, "\r\n\r\nok"), "the request behind it answered in turn"
   check inflightBytes() == start, countMsg("after EOF", inflightBytes(), start)
 
@@ -911,6 +978,9 @@ proc runAll() {.passive.} =
   lengthThenPipelined()
   lengthAbandoned()
   lengthLarge()
+  chunkInPieces()
+  chunkedAbandoned()
+  chunkedLarge()
   answered("a malformed request: 400",
            "GET /ok HTTP/1.1\r\nHost: localhost\r\nno colon here\r\n\r\ntrailing bytes", 400)
   answered("a body over maxBodySize: 413",

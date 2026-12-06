@@ -279,12 +279,13 @@ type
     rbuf: array[4096, byte]     ## the read buffer
     req: Request                ## the request being served
     facts: HeadFacts            ## what `req`'s header section says; set with it
-    bodyPos: int                ## chunked body: bytes of `acc` already decoded
+    chunk: ChunkProgress        ## chunked body: where its decoding stands
     bodyMax: int                ## most body bytes this request may carry (`bodyLimitFor`)
-    bodyWant: int               ## fixed-length body being read into `req.body`:
-                                ## the bytes still to come; else 0
+    bodyWant: int               ## bytes to come that belong on the end of
+                                ## `req.body`: the rest of a fixed-length body,
+                                ## or of the chunk being read; else 0
     bodyHeld: int               ## bytes in `req.body` counted in flight: those
-                                ## read there, not copied from `acc`
+                                ## read or decoded there, and gone from `acc`
     hb: HeadBuf                 ## each response's head, written in place
     linger: bool                ## end with a lingering close (see `handleConn`)
     inHead: bool                ## waiting for a header section (or the TLS handshake)
@@ -513,7 +514,7 @@ proc headNow(c: Conn): HeadOutcome =
     if c.req.headBytes > cap:
       result = tooBig(c.acc, cap)
     else:
-      c.bodyPos = c.req.headBytes      # the chunked decode resumes past the head
+      c.chunk = default(ChunkProgress)
       result = hoOk
   of psError: result = hoBad
   of psIncomplete: result = tooBig(c.acc, cap)
@@ -575,7 +576,9 @@ proc bodyNow(c: Conn; need: var int): BodyOutcome =
   ## read into `c.req.body` itself: what has come of it leaves `c.acc`, and
   ## the rest never passes through it (`c.bodyWant`, `c.bodyHeld`). Room for
   ## the whole of it is reserved once, so it is neither copied as it grows
-  ## nor held twice; `boBusy` when that memory is not to be had.
+  ## nor held twice; `boBusy` when that memory is not to be had. A chunked
+  ## body is decoded as it arrives and its chunk-data read the same way, so
+  ## `c.acc` never holds more of it than the framing between two chunks.
   let bi = c.facts.framing
   need = c.req.headBytes
   case bi.kind
@@ -605,23 +608,41 @@ proc bodyNow(c: Conn; need: var int): BodyOutcome =
       if c.bodyWant > 0 and bodyOverBudget(c): return boBusy
     result = boOk
   of bkChunked:
-    # Resume, don't restart: each pass decodes only the chunks the latest
-    # read completed, so a body arriving in N reads costs one pass.
+    # `c.acc` holds the header section and then what is not yet decoded:
+    # each pass moves the chunk-data it finds to the body and cuts what it
+    # consumed out of `c.acc`, and the rest of a chunk it found the start
+    # of is read onto the body itself.
     result = boClosed
-    var pos = c.bodyPos
     var done = false
     while not done:
-      let cr = decodeChunked(c.acc, pos, c.req.body, c.bodyMax)
-      if cr[0] == psOk:
-        need = pos + cr[1]
-        result = boOk
-        done = true
-      elif cr[0] == psError:
-        result = boBad
-        done = true
-      else:
-        pos = pos + cr[1]
-        c.bodyPos = pos
+      if c.bodyWant == 0:
+        c.chunk.left = 0
+        let had = c.req.body.len
+        let cr = decodeChunked(c.acc, c.req.headBytes, c.req.body, c.chunk, c.bodyMax)
+        if cr[0] == psOk:
+          need = c.req.headBytes + cr[1]
+          result = boOk
+          done = true
+        elif cr[0] == psError:
+          result = boBad
+          done = true
+        else:
+          let moved = c.req.body.len - had
+          cutOut(c.acc, c.req.headBytes, cr[1])
+          c.bodyHeld = c.bodyHeld + moved
+          subInflight(cr[1] - moved)      # the framing is held no longer
+          c.bodyWant = c.chunk.left
+          if c.bodyWant > capacity(c.req.body):
+            # A chunk larger than all the body so far: make its room once.
+            let have = c.req.body.len
+            var roomy = newStringOfCap(have + c.bodyWant)
+            if isOom(roomy):
+              result = boBusy
+              done = true
+            else:
+              if have > 0: appendBytes(roomy, readRawData(c.req.body, 0), have)
+              c.req.body = roomy
+      if not done:
         let n = fillNow(c)
         if n == ReadLater:
           result = boMore

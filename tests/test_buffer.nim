@@ -55,6 +55,26 @@ block:
   appendBytes(s, readRawData(t), 5)
   check s == "again", "reusable after emptying"
 
+section "cutOut"
+block:
+  var s = "hello cruel world"
+  cutOut(s, 6, 6)
+  check s == "hello world", "cut from the middle of a heap string"
+  cutOut(s, 5, 0)
+  check s == "hello world", "zero is a no-op"
+  cutOut(s, 5, 99)
+  check s == "hello", "a cut past the end takes the rest"
+  cutOut(s, 0, 2)
+  check s == "llo", "a cut at the front"
+  cutOut(s, 7, 1)
+  check s == "llo", "a cut that begins past the end is a no-op"
+block:
+  var s = filled(40, 'a') & filled(40, 'b') & "tail"
+  cutOut(s, 40, 40)
+  check s == filled(40, 'a') & "tail", "the tail moves down"
+  cutOut(s, 2, 38)
+  check s == "aatail" and s == "aa" & "tail", "leaving a short string that compares as a fresh one"
+
 section "copyOut"
 block:
   var buf = default(array[8, char])

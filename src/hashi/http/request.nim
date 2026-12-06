@@ -879,25 +879,30 @@ proc chunkExtOk(data: string; a, b: int): bool =
         if i == valStart: return false    # no extension value
   result = true
 
-proc decodeChunked*(data: string; start: int; body: var string;
-                    maxBody = MaxBodySize): (ParseStatus, int) =
-  ## Decode a chunked body from `data[start ..]` (RFC 9112 §7.1):
-  ##   chunked-body = *chunk last-chunk trailer-section CRLF
-  ##   chunk        = chunk-size [chunk-ext] CRLF chunk-data CRLF
-  ## Decoded chunk data is appended to `body`, never reset — a driver that
-  ## feeds the body in across several reads resumes at `start + k` with the
-  ## same `body`, so the total work stays linear in the body. Returns
-  ## `(psOk, consumed)` with `consumed` the bytes from `start` through the
-  ## terminating CRLF, or `(psIncomplete, k)` with `k` the bytes consumed up
-  ## to (exclusive) the first chunk it could not complete — calling again
-  ## at `start + k` continues exactly there. `(psError, 0)` if malformed;
-  ## `body` may then hold the prefix decoded so far. chunk-ext and trailer
-  ## fields are checked against their grammar and then skipped (not
-  ## surfaced). Lines end in CRLF: a bare LF where a line should end is
-  ## `psError`, never a wait for more bytes. A chunk-size line or trailer
-  ## line over `MaxChunkLine` bytes, and a trailer section over
-  ## `MaxRequestHead`, are `psError` as soon as that many bytes are here.
+type ChunkProgress* = object
+  ## Where the decoding of a chunked body stands between two calls of the
+  ## `decodeChunked` that takes chunk-data as it arrives.
+  inData*: bool    ## Inside a chunk: `left` bytes of its data come next,
+                   ## then its CRLF.
+  left*: int       ## See `inData`.
+
+proc decodeChunkedAt(data: string; start: int; body: var string; maxBody: int;
+                     at: var ChunkProgress; partial: bool): (ParseStatus, int) =
+  ## Both forms of `decodeChunked`: with `partial`, a chunk whose data is
+  ## not all here is taken as far as it goes and `at` says what is owed.
   var pos = start
+  if at.inData:
+    let avail = min(at.left, data.len - pos)
+    if avail > 0:
+      appendBytes(body, readRawData(data, pos), avail)
+      pos = pos + avail
+      at.left = at.left - avail
+    if at.left > 0 or data.len - pos < 2:
+      return (psIncomplete, pos - start)
+    if data[pos] != '\r' or data[pos + 1] != '\n':
+      return (psError, 0)                 # chunk-data not CRLF-terminated
+    pos = pos + 2
+    at.inData = false
   while true:
     let lineEnd = findCrlf(data, pos)
     if lineEnd < 0:
@@ -948,9 +953,49 @@ proc decodeChunked*(data: string; start: int; body: var string;
         return (psError, 0)               # cumulative chunked body over cap (DoS guard)
       let dataStart = lineEnd + 2
       if size > data.len - dataStart - 2:
-        return (psIncomplete, pos - start)  # need chunk-data + its CRLF
+        if not partial:
+          return (psIncomplete, pos - start)  # need chunk-data + its CRLF
+        let avail = min(size, data.len - dataStart)
+        if avail > 0: appendBytes(body, readRawData(data, dataStart), avail)
+        at.inData = true
+        at.left = size - avail
+        return (psIncomplete, dataStart + avail - start)
       let dataEnd = dataStart + size
       if data[dataEnd] != '\r' or data[dataEnd + 1] != '\n':
         return (psError, 0)               # chunk-data not CRLF-terminated
-      body.add substr(data, dataStart, dataEnd - 1)
+      appendBytes(body, readRawData(data, dataStart), size)
       pos = dataEnd + 2
+
+proc decodeChunked*(data: string; start: int; body: var string;
+                    maxBody = MaxBodySize): (ParseStatus, int) =
+  ## Decode a chunked body from `data[start ..]` (RFC 9112 §7.1):
+  ##   chunked-body = *chunk last-chunk trailer-section CRLF
+  ##   chunk        = chunk-size [chunk-ext] CRLF chunk-data CRLF
+  ## Decoded chunk data is appended to `body`, never reset — a driver that
+  ## feeds the body in across several reads resumes at `start + k` with the
+  ## same `body`, so the total work stays linear in the body. Returns
+  ## `(psOk, consumed)` with `consumed` the bytes from `start` through the
+  ## terminating CRLF, or `(psIncomplete, k)` with `k` the bytes consumed up
+  ## to (exclusive) the first chunk it could not complete — calling again
+  ## at `start + k` continues exactly there. `(psError, 0)` if malformed;
+  ## `body` may then hold the prefix decoded so far. chunk-ext and trailer
+  ## fields are checked against their grammar and then skipped (not
+  ## surfaced). Lines end in CRLF: a bare LF where a line should end is
+  ## `psError`, never a wait for more bytes. A chunk-size line or trailer
+  ## line over `MaxChunkLine` bytes, and a trailer section over
+  ## `MaxRequestHead`, are `psError` as soon as that many bytes are here.
+  var whole = default(ChunkProgress)
+  result = decodeChunkedAt(data, start, body, maxBody, whole, partial = false)
+
+proc decodeChunked*(data: string; start: int; body: var string;
+                    at: var ChunkProgress; maxBody = MaxBodySize): (ParseStatus, int) =
+  ## `decodeChunked` for a body taken as it arrives. A chunk whose data is
+  ## not all in `data` is decoded as far as it goes, and `at` records what
+  ## is owed: the answer is then `(psIncomplete, k)` with `k` reaching the
+  ## end of `data`, and the next call, with the same `at` and `body`,
+  ## begins at `start + k` on the rest of that data. So no more of a chunk
+  ## need be held than has arrived since the last call, and a caller may
+  ## put the `at.left` bytes owed onto `body` itself, setting `at.left` to
+  ## what it leaves. `at` starts as `default(ChunkProgress)`. The answers
+  ## are otherwise those of the other form, whatever the pieces.
+  result = decodeChunkedAt(data, start, body, maxBody, at, partial = true)

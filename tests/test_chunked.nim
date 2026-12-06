@@ -3,6 +3,7 @@
 
 import std/[syncio, strutils]
 import hashi/http/request
+import hashi/buffer
 import testkit
 
 proc dec(data: string): (ParseStatus, string) =
@@ -69,6 +70,52 @@ block:
   var under = "0\r\n"
   for i in 0 ..< 15: under.add "X: " & repeat('x', MaxChunkLine - 5) & "\r\n"
   check dec(under & "\r\n")[0] == psOk, "a trailer section under the limit is accepted"
+
+proc fed(pieces: openArray[string]; maxBody = MaxBodySize): (ParseStatus, string, int) =
+  ## Decode a body that arrives as `pieces`, as the connection driver does:
+  ## what a pass consumed leaves the buffer, and the next begins where it
+  ## stopped. The status, the body, and the bytes consumed in all.
+  var acc = ""
+  var body = ""
+  var at = default(ChunkProgress)
+  var total = 0
+  for piece in pieces:
+    acc.add piece
+    let r = decodeChunked(acc, 0, body, at, maxBody)
+    if r[0] == psOk: return (psOk, body, total + r[1])
+    if r[0] == psError: return (psError, body, 0)
+    dropPrefix(acc, r[1])
+    total = total + r[1]
+  result = (psIncomplete, body, total)
+
+section "chunk-data is taken as it arrives"
+block:
+  var body = ""
+  var at = default(ChunkProgress)
+  let r = decodeChunked("5\r\nhel", 0, body, at)
+  check r == (psIncomplete, 6) and body == "hel", "what is here of a chunk's data is decoded"
+  check at.inData and at.left == 2, "and the rest of it is expected"
+  let r2 = decodeChunked("lo\r\n0\r\n\r\n", 0, body, at)
+  check r2 == (psOk, 9) and body == "hello" and not at.inData, "the rest completes it"
+  check fed(["5\r\nhello", "\r", "\n0\r\n\r\n"]) == (psOk, "hello", 15),
+    "a chunk's CRLF may come apart from its data, and in two"
+  check fed(["5\r\nhello", "XX"])[0] == psError, "chunk-data that no CRLF follows"
+  check fed(["5\r\nhel", "loXX"])[0] == psError, "likewise when the data came in two"
+  check fed(["5\r\nhel", "lo\r\n3\r\nabc\r\n0\r\n\r\n"]) == (psOk, "helloabc", 23),
+    "chunks after one taken in pieces"
+  var none = ""
+  var fresh = default(ChunkProgress)
+  check decodeChunked("A\r\n12345", 0, none, fresh, 5)[0] == psError and none.len == 0,
+    "a chunk over the body limit is refused before any of it is taken"
+  check fed(["3\r\nab", "c\r\n4\r\nde"], 6)[0] == psError, "the limit counts the chunks before"
+block:
+  const whole = "5;a=b\r\nhello\r\n1\r\n \r\n6\r\nworld!\r\n0\r\nX-Sum: 1\r\n\r\n"
+  var agree = true
+  for i in 0 .. whole.len:
+    for j in i .. whole.len:
+      let r = fed([substr(whole, 0, i - 1), substr(whole, i, j - 1), substr(whole, j)])
+      if r != (psOk, "hello world!", whole.len): agree = false
+  check agree, "the same body wherever two reads end"
 
 section "a chunk-size no integer holds"
 block:
