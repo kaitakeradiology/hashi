@@ -158,6 +158,12 @@ notes.
   `Content-Length` over the limit is. It was answered 400, as if it were
   malformed. `ChunkProgress.overLimit` tells the two apart for a caller
   of `decodeChunked`.
+- `Connection` is read as a list of options, across every `Connection`
+  field (RFC 9110 section 7.6.1). Only a field whose whole value was
+  `close` or `keep-alive` was recognised, and the first such field
+  decided: `Connection: close, TE` kept the connection open, and so did
+  `close` in a field after `keep-alive`. `close` anywhere now ends the
+  connection after the response.
 - A request whose body cannot be read for want of memory is answered 503.
   One case closed the connection without a response.
 - An HTTP/1.0 request with a `Transfer-Encoding` field ends its

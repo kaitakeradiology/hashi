@@ -81,15 +81,14 @@ type
   Persistence* = enum
     ## What a request's `Connection` fields ask of the connection.
     cpDefault     ## Nothing decisive; the HTTP version's default applies.
-    cpClose       ## `close`.
-    cpKeepAlive   ## `keep-alive`.
+    cpClose       ## `close` is among their options.
+    cpKeepAlive   ## `keep-alive` is, and `close` is not.
 
   HeadFacts* = object
     ## What a request's header section says about the connection, gathered
     ## by `parseRequestHead` as it reads the fields.
     framing*: BodyInfo         ## What `bodyFraming` reports for the request.
-    persistence*: Persistence  ## From the first `Connection` field whose
-                               ## value is `close` or `keep-alive`.
+    persistence*: Persistence  ## From the options of every `Connection` field.
     upgrade*: bool             ## An `Upgrade` field is present, in an HTTP/1.1 request.
     expect*: bool              ## An `Expect` field is present.
 
@@ -404,6 +403,31 @@ proc note(f: var FramingFields; h: Header) =
       else:
         f.teOther = true
 
+proc nextMember(value: string; at: var int; m: var (int, int)): bool =
+  ## The next non-empty member of the comma-separated list `value` from
+  ## `at` on (RFC 9110 §5.6.1): `m` becomes where it starts and where it
+  ## ends, without the whitespace about it, and `at` moves past it. False
+  ## when there is none.
+  result = false
+  while not result and at < value.len:
+    var a = at
+    while a < value.len and (value[a] == ' ' or value[a] == '\t'): inc a
+    var b = a
+    while b < value.len and value[b] != ',': inc b
+    at = b + 1
+    while b > a and (value[b - 1] == ' ' or value[b - 1] == '\t'): dec b
+    if b > a:
+      m = (a, b)
+      result = true
+
+proc memberIs(value: string; m: (int, int); want: string): bool =
+  ## Whether the member `m` of `value` is `want`, which is in lower case,
+  ## without regard to case.
+  result = m[1] - m[0] == want.len
+  if result:
+    for i in 0 ..< want.len:
+      if toLowerAscii(value[m[0] + i]) != want[i]: return false
+
 proc framingLookalike(name: string): bool =
   ## Whether `name` is Content-Length or Transfer-Encoding spelt with an
   ## underscore for the hyphen. It is a valid field name and frames
@@ -519,9 +543,13 @@ proc parseRequestHead*(data: string; req: var Request; facts: var HeadFacts;
     of 7:
       if eqIgnoreCase(h.name, "Upgrade"): facts.upgrade = true
     of 10:
-      if facts.persistence == cpDefault and eqIgnoreCase(h.name, "Connection"):
-        if eqIgnoreCase(h.value, "close"): facts.persistence = cpClose
-        elif eqIgnoreCase(h.value, "keep-alive"): facts.persistence = cpKeepAlive
+      if facts.persistence != cpClose and eqIgnoreCase(h.name, "Connection"):
+        var m = (0, 0)
+        var at = 0
+        while nextMember(h.value, at, m):
+          if memberIs(h.value, m, "close"): facts.persistence = cpClose
+          elif memberIs(h.value, m, "keep-alive") and facts.persistence == cpDefault:
+            facts.persistence = cpKeepAlive
     of 14, 17:
       if framingLookalike(h.name): return psError
       note(fr, h)

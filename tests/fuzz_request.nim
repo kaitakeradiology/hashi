@@ -247,6 +247,19 @@ block:
   echo "  (accepted=", $accepted, " rewritten=", $rewritten, ")"
 
 # ── arm 4: head facts agree with the per-field lookups ─────────────────
+proc members(value: string): seq[string] =
+  ## The members of a comma-separated field value, in lower case, without
+  ## the whitespace about them or the empty ones.
+  result = @[]
+  var cur = ""
+  for i in 0 .. value.len:
+    if i == value.len or value[i] == ',':
+      let m = toLowerAscii(strip(cur))
+      if m.len > 0: result.add m
+      cur = ""
+    else:
+      cur.add value[i]
+
 section "head facts"
 
 block:
@@ -254,7 +267,8 @@ block:
                  "Connection", "connection", "Upgrade", "upgrade", "User-Agent", "X-A",
                  "Content-Lengths", "Connectio"]
   const values = ["5", "0", "5x", "", "chunked", "Chunked", "gzip", "close", "Close",
-                  "keep-alive", "Keep-Alive", "upgrade", "websocket", "x"]
+                  "keep-alive", "Keep-Alive", "upgrade", "websocket", "x",
+                  "close, TE", "TE ,\tclose", "keep-alive, close", "x, Keep-Alive", "closed", " , "]
   var bad = 0
   var kinds = [0, 0, 0, 0]
   var it = 0
@@ -274,11 +288,14 @@ block:
       let want = bodyFraming(req)
       if facts.framing.kind != want.kind or facts.framing.length != want.length: bad = bad + 1
       kinds[ord(want.kind)] = kinds[ord(want.kind)] + 1
-      var p = cpDefault
+      var close = false
+      var keep = false
       for h in req.headers:
-        if p == cpDefault and cmpIgnoreCase(h.name, "connection") == 0:
-          if cmpIgnoreCase(h.value, "close") == 0: p = cpClose
-          elif cmpIgnoreCase(h.value, "keep-alive") == 0: p = cpKeepAlive
+        if cmpIgnoreCase(h.name, "connection") == 0:
+          for m in members(h.value):
+            if m == "close": close = true
+            elif m == "keep-alive": keep = true
+      let p = if close: cpClose elif keep: cpKeepAlive else: cpDefault
       if facts.persistence != p: bad = bad + 1
       # An HTTP/1.0 request's Upgrade is ignored (RFC 9110 §7.8).
       if facts.upgrade != (hasHeader(req, "Upgrade") and req.version != Http10): bad = bad + 1

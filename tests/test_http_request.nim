@@ -459,9 +459,21 @@ block:
   f = facts("CONNECTION: Keep-Alive" & CRLF, st)
   check st == psOk and f.persistence == cpKeepAlive, "Connection: keep-alive, any case"
   f = facts("Connection: Upgrade" & CRLF & "Connection: close" & CRLF, st)
-  check st == psOk and f.persistence == cpClose, "the first Connection field that decides wins"
+  check st == psOk and f.persistence == cpClose, "close in a later Connection field"
   f = facts("Connection: keep-alive" & CRLF & "Connection: close" & CRLF, st)
-  check st == psOk and f.persistence == cpKeepAlive, "a later Connection field does not override"
+  check st == psOk and f.persistence == cpClose, "close decides, whatever came before it"
+  f = facts("Connection: close" & CRLF & "Connection: keep-alive" & CRLF, st)
+  check st == psOk and f.persistence == cpClose, "or after it"
+  f = facts("Connection: close, TE" & CRLF, st)
+  check st == psOk and f.persistence == cpClose, "close as the first of several options"
+  f = facts("Connection: TE ,\tCLOSE" & CRLF, st)
+  check st == psOk and f.persistence == cpClose, "as the last, any case, with whitespace about it"
+  f = facts("Connection: keep-alive, close" & CRLF, st)
+  check st == psOk and f.persistence == cpClose, "close beside keep-alive in one field"
+  f = facts("Connection: Upgrade, Keep-Alive" & CRLF, st)
+  check st == psOk and f.persistence == cpKeepAlive, "keep-alive among other options"
+  f = facts("Connection: closed, xclose, close-x,," & CRLF, st)
+  check st == psOk and f.persistence == cpDefault, "an option that only contains close is not close"
   f = facts("User-Agent: x" & CRLF, st)
   check st == psOk and f.persistence == cpDefault and not f.upgrade,
     "a field as long as Connection is not Connection"
