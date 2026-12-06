@@ -879,6 +879,34 @@ proc sendNow(c: Conn; resp: Response; httpMethod: string; closing: bool;
     rest = unsent(c, headLen, body, sent)
     result = 0
 
+when defined(hashiTls):
+  const TlsPiece = 256 * 1024
+    ## A response body longer than this goes to a TLS connection this many
+    ## bytes at a time.
+
+  proc sendPieces(c: Conn; resp: Response; httpMethod: string;
+                  closing: bool): bool {.passive.} =
+    ## Write `resp`, whose body is long, to a TLS connection: the head from
+    ## `c.hb`, then the body `TlsPiece` bytes at a time, each piece encrypted
+    ## and written before the next is. The connection so holds the
+    ## ciphertext of one piece and never a second copy of the body. False
+    ## when the peer is gone.
+    let headLen = serializeHead(c.hb, resp, httpMethod, dateClock(c.req.startNanos),
+                                closing = closing)
+    if headLen < 0 or not sendsBody(resp, httpMethod):
+      return sendAll(c, serialize(resp, httpMethod, closing = closing))
+    let l = c.link
+    if l == nil: return false
+    var ct = newStringOfCap(TlsPiece + 8192)
+    if not encrypt(l, addr c.hb.data[0], headLen, ct): return false
+    result = true
+    var at = 0
+    while result and at < resp.body.len:
+      let n = min(TlsPiece, resp.body.len - at)
+      result = encrypt(l, readRawData(resp.body, at), n, ct) and writeAll(c.fd, ct)
+      ct.setLen(0)
+      at = at + n
+
 proc respond(c: Conn; req: Request; ip: string; closing: bool): bool {.passive.} =
   ## Dispatch one ordinary request, which the pre-dispatch middleware has
   ## passed, and write its response, timed from
@@ -893,9 +921,16 @@ proc respond(c: Conn; req: Request; ip: string; closing: bool): bool {.passive.}
     resp = dispatchAsync(c.req)
   else:
     resp = routeGated(routerView()[], c.req)
-  var rest = ""
-  let st = sendNow(c, resp, req.httpMethod, closing, rest)
-  result = if st == 0: writeAll(c.fd, rest) else: st > 0
+  var whole = true
+  result = false
+  when defined(hashiTls):
+    if secure(c) and resp.body.len > TlsPiece:
+      whole = false
+      result = sendPieces(c, resp, req.httpMethod, closing)
+  if whole:
+    var rest = ""
+    let st = sendNow(c, resp, req.httpMethod, closing, rest)
+    result = if st == 0: writeAll(c.fd, rest) else: st > 0
   if result and accessLogged(resp.status):
     accessLog(ip, resp.status, req.httpMethod, req.target,
               int((getMonoTime().ticks - req.startNanos) div 1000))

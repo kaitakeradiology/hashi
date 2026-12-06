@@ -249,6 +249,12 @@ proc echo(req: Request): Response {.nimcall, raises.} =
 proc big(req: Request): Response {.nimcall, raises.} =
   newResponse(200, pattern(BigLen))
 
+proc even(req: Request): Response {.nimcall, raises.} =
+  newResponse(200, pattern(2 * 256 * 1024))
+
+proc odd(req: Request): Response {.nimcall, raises.} =
+  newResponse(200, pattern(256 * 1024 + 1))
+
 proc streamOut(ws: WsConn; q: OutQueue) {.passive.} =
   ## A saturating producer of binary frames, as in examples/ws_queued.nim.
   var chunk = newSeq[byte](StreamChunk)
@@ -358,6 +364,22 @@ proc clientTask() {.passive.} =
           "a 4 MB response arrives whole and in order"
     let r2 = roundTrip(c, "GET /ok HTTP/1.1\r\nHost: localhost\r\n\r\n")
     check endsWith(r2, "\r\n\r\nok"), "and the connection serves the next request"
+    let e = roundTrip(c, "GET /even HTTP/1.1\r\nHost: localhost\r\n\r\n")
+    check e.len == responseLen(e) and endsWith(e, "\r\n\r\n" & pattern(2 * 256 * 1024)),
+          "a 512 KiB response arrives whole"
+    let o = roundTrip(c, "GET /odd HTTP/1.1\r\nHost: localhost\r\n\r\n")
+    check o.len == responseLen(o) and endsWith(o, "\r\n\r\n" & pattern(256 * 1024 + 1)),
+          "and one of a byte over 256 KiB"
+    cClose(c)
+  block:
+    let c = connected(port)
+    discard cSend(c, "HEAD /big HTTP/1.1\r\nHost: localhost\r\n\r\n" &
+                     "GET /ok HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+    discard push(c)
+    untilEnd(c)
+    check count(c.acc, "HTTP/1.1 200") == 2 and c.ended and endsWith(c.acc, "\r\n\r\nok") and
+          c.acc.len < 2000 and count(c.acc, "Content-Length: " & $BigLen) == 1,
+          "HEAD for a long response gets its header section alone, and the next request is answered"
     cClose(c)
   block:
     let c = connected(port)
@@ -544,6 +566,8 @@ if not clientContext(Cert, trust):
 st(gTrust, cast[int](addr trust))
 get("/ok", ok)
 get("/big", big)
+get("/even", even)
+get("/odd", odd)
 post("/echo", echo)
 setTls(Cert, Key)
 setWsHandler(onWs)

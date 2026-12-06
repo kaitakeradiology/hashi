@@ -83,6 +83,12 @@ notes.
   `maxInflightBytes` counts a decoded chunk as its data, without the
   chunk-size line. `decodeChunked` gains a form that takes a
   `ChunkProgress` and decodes a chunk whose data is not all there.
+- A response whose body is over 256 KiB is written to a TLS connection
+  256 KiB at a time, each piece encrypted and sent before the next. It
+  was copied whole behind its header section and then encrypted whole, so
+  the body was held beside that copy and two of its ciphertext. A 64 MiB
+  download held about seven times its size and now holds it once, and
+  takes about a sixth of the CPU time.
 - A request that no passive handler claims is routed without being
   copied, and the response of a passive handler or of a before-middleware
   is moved to the after-middleware, not copied. Each copy took the body
