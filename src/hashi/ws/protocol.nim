@@ -12,6 +12,7 @@
 ##   - text payloads MUST be valid UTF-8 (§8.1) → else 1007;
 ##   - close codes are validated (§7.4) → invalid → 1002.
 
+from std/unicode import validateUtf8
 import hashi/ws/frame
 
 const MaxWsMessage* = 64 * 1024 * 1024
@@ -39,44 +40,7 @@ type
 proc isValidUtf8*(s: string): bool =
   ## RFC 3629 validation: rejects overlong encodings, surrogate code points,
   ## and anything past U+10FFFF. Used on text-message payloads (§8.1).
-  var i = 0
-  let n = s.len
-  while i < n:
-    let c = uint8(s[i]).int
-    if c < 0x80:
-      i = i + 1
-    elif c >= 0xC2 and c <= 0xDF:                 # 2-byte
-      if i + 1 >= n: return false
-      if (uint8(s[i+1]).int and 0xC0) != 0x80: return false
-      i = i + 2
-    elif c >= 0xE0 and c <= 0xEF:                 # 3-byte
-      if i + 2 >= n: return false
-      let c1 = uint8(s[i+1]).int
-      let c2 = uint8(s[i+2]).int
-      if (c2 and 0xC0) != 0x80: return false
-      if c == 0xE0:
-        if c1 < 0xA0 or c1 > 0xBF: return false   # no overlong
-      elif c == 0xED:
-        if c1 < 0x80 or c1 > 0x9F: return false   # no surrogates
-      else:
-        if (c1 and 0xC0) != 0x80: return false
-      i = i + 3
-    elif c >= 0xF0 and c <= 0xF4:                 # 4-byte
-      if i + 3 >= n: return false
-      let c1 = uint8(s[i+1]).int
-      let c2 = uint8(s[i+2]).int
-      let c3 = uint8(s[i+3]).int
-      if (c2 and 0xC0) != 0x80 or (c3 and 0xC0) != 0x80: return false
-      if c == 0xF0:
-        if c1 < 0x90 or c1 > 0xBF: return false   # no overlong
-      elif c == 0xF4:
-        if c1 < 0x80 or c1 > 0x8F: return false   # ≤ U+10FFFF
-      else:
-        if (c1 and 0xC0) != 0x80: return false
-      i = i + 4
-    else:
-      return false                                # 0x80-0xC1, 0xF5-0xFF invalid
-  result = true
+  validateUtf8(s) < 0
 
 proc validCloseCode(code: int): bool =
   if code >= 3000 and code <= 4999: return true   # registered/private use
