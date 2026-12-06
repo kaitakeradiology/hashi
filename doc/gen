@@ -18,16 +18,9 @@ rm -rf htmldocs
 "$NIMONY" doc src/hashi.nim >"${TMPDIR:-/tmp}/hashi-docgen.log" 2>&1
 rc=$?
 if [ $rc -ne 0 ]; then
-  # Current Nimony asserts ("todo") on an exported signature that mentions
-  # std/opt's Opt[T], after the page has been written. Treat that as a
-  # warning as long as the pages exist.
-  if [ -f htmldocs/hashi/http/server.html ] && grep -q 'todo' "${TMPDIR:-/tmp}/hashi-docgen.log"; then
-    echo "note: nimony doc exited $rc on the known Opt[T] assertion; pages were emitted" >&2
-  else
-    cat "${TMPDIR:-/tmp}/hashi-docgen.log" >&2
-    echo "doc generation failed (exit $rc)" >&2
-    exit $rc
-  fi
+  cat "${TMPDIR:-/tmp}/hashi-docgen.log" >&2
+  echo "doc generation failed (exit $rc)" >&2
+  exit $rc
 fi
 n=$(find htmldocs -name '*.html' -path '*hashi*' | wc -l)
 # The site's front page is doc/site/index.html; the reference starts at

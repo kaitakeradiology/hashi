@@ -148,9 +148,12 @@ notes.
   a request is answered 503 and a WebSocket is closed with 1013.
   `overBudgetTotal` counts them.
 - CI is pinned to Nimony `20fbc9e5`, was `d5b04a3e`, and bootstraps it with
-  Nim 2.4.2, was 2.2.10. hashi's source needed no change. Nimony now rejects an unused local (nim-lang/nimony#3276), so
-  an application built with it may need unused `let`, `var` and `const`
-  declarations removed.
+  Nim 2.4.2, was 2.2.10. Build hashi with Nimony `20fbc9e5` or later: its
+  source now relies on fixes an older Nimony lacks, a strict
+  `std/unicode.validateUtf8` among them, and hashi's own workarounds for
+  those are removed. Nimony now rejects an unused local
+  (nim-lang/nimony#3276), so an application built with it may need unused
+  `let`, `var` and `const` declarations removed.
 
 ### Fixed
 
