@@ -487,6 +487,50 @@ proc chunkedLarge() {.passive.} =
   check endsWith(c.acc, "\r\n\r\nok"), "the request behind it answered in turn"
   check inflightBytes() == start, countMsg("after EOF", inflightBytes(), start)
 
+proc chunkedOf(body: string; sizes: openArray[int]): string =
+  ## `body` in the chunked coding: chunks of `sizes` in turn, round and round.
+  result = ""
+  var at = 0
+  var i = 0
+  while at < body.len:
+    let n = min(sizes[i mod sizes.len], body.len - at)
+    result.add toHex(BiggestInt(n), 5) & "\r\n" & substr(body, at, at + n - 1) & "\r\n"
+    at = at + n
+    inc i
+  result.add "0\r\n\r\n"
+
+proc chunkedMixed() {.passive.} =
+  section "a long chunked body of small chunks around a large one comes through whole"
+  let start = inflightBytes()
+  let c = newClient()
+  const total = 1_000_003
+  var body = newStringOfCap(total)
+  for i in 0 ..< total: body.add char(ord('!') + (i * 13 + i div 233) mod 90)
+  var sizes: seq[int] = @[]
+  for i in 0 ..< 150: sizes.add 1 + (i * 37) mod 5000
+  sizes.add 300_000
+  sendAll(c, "POST /large HTTP/1.1\r\nHost: localhost\r\nTransfer-Encoding: chunked\r\n\r\n" &
+             chunkedOf(body, sizes) & "GET /ok HTTP/1.1\r\nHost: localhost\r\n\r\n")
+  check c.sendErr == 0, "every write was taken"
+  finishClient(c)
+  let split = find(c.acc, "\r\n\r\n")
+  check statusOf(c.acc) == 200 and split > 0, "answered 200"
+  check split > 0 and c.acc.len >= split + 4 + total and
+        substr(c.acc, split + 4, split + 3 + total) == body, "every byte echoed in place"
+  check endsWith(c.acc, "\r\n\r\nok"), "the request behind it answered in turn"
+  check inflightBytes() == start, countMsg("after EOF", inflightBytes(), start)
+
+proc chunkedAtLimit(extra, status: int) {.passive.} =
+  section "a chunked body of small chunks, " & $extra & " over the route's limit: " & $status
+  let start = inflightBytes()
+  let c = newClient()
+  let body = filled(1024 * 1024 + extra, 'q')
+  sendAll(c, "POST /large HTTP/1.1\r\nHost: localhost\r\nTransfer-Encoding: chunked\r\n\r\n" &
+             chunkedOf(body, [4096, 1000, 30_000]))
+  finishClient(c)
+  check statusOf(c.acc) == status, "answered " & $status & " (got " & $statusOf(c.acc) & ")"
+  check inflightBytes() == start, countMsg("after EOF", inflightBytes(), start)
+
 proc answered(what, request: string; status: int) {.passive.} =
   section what
   let start = inflightBytes()
@@ -981,6 +1025,9 @@ proc runAll() {.passive.} =
   chunkInPieces()
   chunkedAbandoned()
   chunkedLarge()
+  chunkedMixed()
+  chunkedAtLimit(0, 200)
+  chunkedAtLimit(1, 400)
   answered("a malformed request: 400",
            "GET /ok HTTP/1.1\r\nHost: localhost\r\nno colon here\r\n\r\ntrailing bytes", 400)
   answered("a body over maxBodySize: 413",

@@ -77,7 +77,9 @@ notes.
   decoded from them, and a chunk was not decoded until all of it was
   there. A 64 MiB upload sent as one chunk held about seven times its
   size and now holds it once; sent in small chunks it held about ten
-  times and now holds five, the rest being the body's own growth.
+  times and now holds about twice: a long body is gathered in pieces of
+  256 KiB and joined once when its last chunk arrives, where it grew by
+  reallocation.
   `maxInflightBytes` counts a decoded chunk as its data, without the
   chunk-size line. `decodeChunked` gains a form that takes a
   `ChunkProgress` and decodes a chunk whose data is not all there.
