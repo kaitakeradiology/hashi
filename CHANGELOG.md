@@ -154,6 +154,11 @@ notes.
 
 ### Fixed
 
+- The trailer section of a chunked request body is checked a line at a
+  time as it arrives. Every read checked all of it again from the last
+  chunk on, so a client sending 64 KiB of short trailer fields a few
+  bytes at a time cost the server far more work than it sent bytes.
+  `ChunkProgress` records how much of the section has been taken.
 - A control byte in a field value is refused with 400 (RFC 9110 section
   5.5). A value holding NUL, a bare CR or LF, or any other control byte
   but HTAB was passed to the handler as it came, so a proxy in front that

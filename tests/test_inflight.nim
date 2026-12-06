@@ -531,6 +531,24 @@ proc chunkedAtLimit(extra, status: int) {.passive.} =
   check statusOf(c.acc) == status, "answered " & $status & " (got " & $statusOf(c.acc) & ")"
   check inflightBytes() == start, countMsg("after EOF", inflightBytes(), start)
 
+proc trailersInPieces() {.passive.} =
+  section "the trailer section of a chunked body arriving in separate writes"
+  let start = inflightBytes()
+  let c = newClient()
+  let head = "POST /big HTTP/1.1\r\nHost: localhost\r\nTransfer-Encoding: chunked\r\n\r\n"
+  send(c, head & "3\r\nabc\r\n0\r\nX-A: 1\r\nX-B: 2\r\nX-C")
+  # The body's three bytes and the unfinished line: what was checked is gone.
+  let mid = settle(start + int64(head.len + 6))
+  check mid == start + int64(head.len + 6),
+        countMsg("with two whole trailer fields", mid, start + int64(head.len + 6))
+  sleepMs(20)
+  send(c, ": 3\r\n\r\nGET /ok HTTP/1.1\r\nHost: localhost\r\n\r\n")
+  finishClient(c)
+  check countOf(c.acc, "HTTP/1.1 200") == 2, "both answered 200"
+  check countOf(c.acc, "\r\n\r\nabcHTTP/1.1 200") == 1, "the body echoed whole"
+  check endsWith(c.acc, "\r\n\r\nok"), "the second request answered in turn"
+  check inflightBytes() == start, countMsg("after EOF", inflightBytes(), start)
+
 proc answered(what, request: string; status: int) {.passive.} =
   section what
   let start = inflightBytes()
@@ -1026,6 +1044,7 @@ proc runAll() {.passive.} =
   chunkedAbandoned()
   chunkedLarge()
   chunkedMixed()
+  trailersInPieces()
   chunkedAtLimit(0, 200)
   chunkedAtLimit(1, 400)
   answered("a malformed request: 400",

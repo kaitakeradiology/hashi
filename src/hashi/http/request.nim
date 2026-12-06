@@ -885,12 +885,46 @@ type ChunkProgress* = object
   inData*: bool    ## Inside a chunk: `left` bytes of its data come next,
                    ## then its CRLF.
   left*: int       ## See `inData`.
+  inTrailers*: bool  ## Past the last chunk, in the trailer section.
+  trailerSeen*: int  ## How much of the trailer section has been consumed,
+                     ## from the CRLF of the last-chunk line on.
+
+proc trailersAt(data: string; start, first, origin, lastChunk: int;
+                at: var ChunkProgress; partial: bool): (ParseStatus, int) =
+  ## The trailer section of a chunked body, from `first`. `origin` is where
+  ## the CRLF of the last-chunk line stands, which is before `start` once
+  ## part of the section has been consumed, and `lastChunk` where that line
+  ## begins. With `partial` the lines that are whole are consumed as they
+  ## are checked; without, an unfinished section reports none of it
+  ## consumed, nor the last chunk.
+  var tpos: Natural = max(first, 0)
+  while true:
+    let tEnd = findCrlf(data, tpos)
+    if tEnd < 0:
+      if hasLf(data, tpos) or data.len - tpos > MaxChunkLine + 1 or
+         data.len - 1 - origin > MaxRequestHead:
+        return (psError, 0)               # a bare LF ends no line; nor is it this long
+      if not partial:
+        return (psIncomplete, lastChunk - start)
+      at.inTrailers = true
+      at.trailerSeen = tpos - origin
+      return (psIncomplete, tpos - start)
+    if tEnd - tpos > MaxChunkLine or tEnd - origin > MaxRequestHead:
+      return (psError, 0)
+    if tEnd == tpos:                      # empty line ends the trailers
+      return (psOk, tEnd + 2 - start)
+    var field = default(Header)
+    if not parseField(data, tpos, tEnd, field):
+      return (psError, 0)                 # a trailer line that is no field
+    tpos = tEnd + 2                       # skip a trailer field line
 
 proc decodeChunkedAt(data: string; start: int; body: var string; maxBody: int;
                      at: var ChunkProgress; partial: bool): (ParseStatus, int) =
   ## Both forms of `decodeChunked`: with `partial`, a chunk whose data is
   ## not all here is taken as far as it goes and `at` says what is owed.
   var pos = start
+  if at.inTrailers:
+    return trailersAt(data, start, start, start - at.trailerSeen, start, at, partial)
   if at.inData:
     let avail = min(at.left, data.len - pos)
     if avail > 0:
@@ -930,24 +964,7 @@ proc decodeChunkedAt(data: string; start: int; body: var string; maxBody: int;
     if not any:
       return (psError, 0)                 # missing chunk-size
     if size == 0:
-      # last-chunk: report up to its size line so a resume re-parses the
-      # last-chunk and trailer section; the already-decoded body is untouched.
-      var tpos: Natural = lineEnd + 2
-      while true:
-        let tEnd = findCrlf(data, tpos)
-        if tEnd < 0:
-          if hasLf(data, tpos) or data.len - tpos > MaxChunkLine + 1 or
-             data.len - 1 - lineEnd > MaxRequestHead:
-            return (psError, 0)           # a bare LF ends no line; nor is it this long
-          return (psIncomplete, pos - start)
-        if tEnd - tpos > MaxChunkLine or tEnd - lineEnd > MaxRequestHead:
-          return (psError, 0)
-        if tEnd == tpos:                  # empty line ends the trailers
-          return (psOk, tEnd + 2 - start)
-        var field = default(Header)
-        if not parseField(data, tpos, tEnd, field):
-          return (psError, 0)             # a trailer line that is no field
-        tpos = tEnd + 2                   # skip a trailer field line
+      return trailersAt(data, start, lineEnd + 2, lineEnd, pos, at, partial)
     else:
       if size > maxBody - body.len:
         return (psError, 0)               # cumulative chunked body over cap (DoS guard)
@@ -996,6 +1013,8 @@ proc decodeChunked*(data: string; start: int; body: var string;
   ## begins at `start + k` on the rest of that data. So no more of a chunk
   ## need be held than has arrived since the last call, and a caller may
   ## put the `at.left` bytes owed onto `body` itself, setting `at.left` to
-  ## what it leaves. `at` starts as `default(ChunkProgress)`. The answers
-  ## are otherwise those of the other form, whatever the pieces.
+  ## what it leaves. The trailer section is consumed a line at a time in
+  ## the same way, so no line of it is checked twice. `at` starts as
+  ## `default(ChunkProgress)`. The answers are otherwise those of the other
+  ## form, whatever the pieces.
   result = decodeChunkedAt(data, start, body, maxBody, at, partial = true)

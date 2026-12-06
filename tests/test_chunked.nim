@@ -125,4 +125,45 @@ block:
   check decodeChunked("7FFFFFFFFFFFFFFF\r\nab", 0, body, high(int))[0] == psIncomplete,
     "and the largest that fits waits for its data"
 
+section "trailer fields are taken as they arrive"
+block:
+  var body = ""
+  var at = default(ChunkProgress)
+  let first = "3\r\nabc\r\n0\r\nA: 1\r\nB: 2\r\nC"
+  let r = decodeChunked(first, 0, body, at)
+  check r == (psIncomplete, first.len - 1) and body == "abc",
+        "the trailer lines that are whole are consumed"
+  let r2 = decodeChunked("C: 3\r\nD", 0, body, at)
+  check r2 == (psIncomplete, 6), "and the next, once it is whole"
+  let r3 = decodeChunked("D: 4\r\n\r\n", 0, body, at)
+  check r3 == (psOk, 8) and body == "abc", "to the line that ends the section"
+  var whole = ""
+  check decodeChunked(first, 0, whole) == (psIncomplete, 8),
+        "the form without progress still reports the last chunk as not consumed"
+block:
+  var body = ""
+  var at = default(ChunkProgress)
+  discard decodeChunked("0\r\nA: 1\r\n", 0, body, at)
+  check decodeChunked("no colon\r\n\r\n", 0, body, at)[0] == psError,
+        "a later line that is no field is an error"
+  var at2 = default(ChunkProgress)
+  discard decodeChunked("0\r\nA: 1\r\n", 0, body, at2)
+  check decodeChunked("B: 2\n\r\n", 0, body, at2)[0] == psError, "and so is a bare LF"
+block:
+  var over: seq[string] = @["5\r\nhello\r\n0\r\n"]
+  for i in 0 ..< 40: over.add "X: " & repeat('x', 2000) & "\r\n"
+  over.add "\r\n"
+  check fed(over)[0] == psError, "a trailer section over MaxRequestHead, a line at a time"
+  var under: seq[string] = @["0\r\n"]
+  for i in 0 ..< 15: under.add "X: " & repeat('x', MaxChunkLine - 5) & "\r\n"
+  under.add "\r\n"
+  check fed(under)[0] == psOk, "one under the limit, a line at a time"
+  var full: seq[string] = @["0\r\n"]
+  for i in 0 ..< 16: full.add "X: " & repeat('x', MaxChunkLine - 5) & "\r\n"
+  var joined = ""
+  for p in full: joined.add p
+  var b2 = ""
+  check fed(full)[0] == (if decodeChunked(joined, 0, b2)[0] == psError: psError else: psIncomplete),
+        "and the limit falls at the same byte either way"
+
 finish()
