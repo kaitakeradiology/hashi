@@ -84,13 +84,19 @@ type
     cpClose       ## `close` is among their options.
     cpKeepAlive   ## `keep-alive` is, and `close` is not.
 
+  Expectation* = enum
+    ## What a request's `Expect` fields ask (RFC 9110 §10.1.1).
+    exNone        ## Nothing.
+    exContinue    ## `100-continue`, and nothing else.
+    exOther       ## Something other than `100-continue`, with it or without.
+
   HeadFacts* = object
     ## What a request's header section says about the connection, gathered
     ## by `parseRequestHead` as it reads the fields.
     framing*: BodyInfo         ## What `bodyFraming` reports for the request.
     persistence*: Persistence  ## From the options of every `Connection` field.
     upgrade*: bool             ## An `Upgrade` field is present, in an HTTP/1.1 request.
-    expect*: bool              ## An `Expect` field is present.
+    expect*: Expectation       ## From the members of every `Expect` field.
 
   Response* = object
     ## A response message, built by a `Handler` and turned into wire bytes by
@@ -539,7 +545,12 @@ proc parseRequestHead*(data: string; req: var Request; facts: var HeadFacts;
         inc hostCount
         if not hostOk(p, f.vs, f.ve): return psError
     of 6:
-      if eqIgnoreCase(h.name, "Expect"): facts.expect = true
+      if eqIgnoreCase(h.name, "Expect"):
+        var m = (0, 0)
+        var at = 0
+        while nextMember(h.value, at, m):
+          if not memberIs(h.value, m, "100-continue"): facts.expect = exOther
+          elif facts.expect == exNone: facts.expect = exContinue
     of 7:
       if eqIgnoreCase(h.name, "Upgrade"): facts.upgrade = true
     of 10:

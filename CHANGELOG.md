@@ -164,6 +164,10 @@ notes.
   decided: `Connection: close, TE` kept the connection open, and so did
   `close` in a field after `keep-alive`. `close` anywhere now ends the
   connection after the response.
+- Every member of every `Expect` field is examined (RFC 9110 section
+  10.1.1). Only the first field was, as a whole: a request with
+  `100-continue` and then another expectation was told to continue,
+  where it is now answered 417.
 - A request whose body cannot be read for want of memory is answered 503.
   One case closed the connection without a response.
 - An HTTP/1.0 request with a `Transfer-Encoding` field ends its

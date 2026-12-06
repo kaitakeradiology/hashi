@@ -162,6 +162,19 @@ proc run() {.passive.} =
     check startsWith(got, "HTTP/1.1 417"), "is answered 417 (" & substr(got, 0, 11) & ")"
     check find(got, "Connection: close") > 0 and closed, "and the connection closed, its body unread"
     discard cClose(fd)
+  block:
+    let fd = dial(gPort)
+    discard writeAll(fd, expectHead("Expect: something-else\r\n", 5))
+    let got = collect(fd, "never", 1500, closed)
+    check startsWith(got, "HTTP/1.1 417"), "in a second Expect field: 417 (" & substr(got, 0, 11) & ")"
+    check find(got, "100 Continue") < 0, "with no 100 Continue"
+    discard cClose(fd)
+  block:
+    let fd = dial(gPort)
+    discard writeAll(fd, "POST /len HTTP/1.1\r\nHost: localhost\r\nExpect: 100-continue, something-else\r\nContent-Length: 5\r\n\r\n")
+    let got = collect(fd, "never", 1500, closed)
+    check startsWith(got, "HTTP/1.1 417"), "beside 100-continue in one field: 417 (" & substr(got, 0, 11) & ")"
+    discard cClose(fd)
   finish()
 
 proc gate(req: Request): Opt[Response] {.nimcall.} =

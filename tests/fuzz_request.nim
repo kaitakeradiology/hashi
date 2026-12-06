@@ -265,10 +265,11 @@ section "head facts"
 block:
   const names = ["Content-Length", "content-length", "Transfer-Encoding", "TRANSFER-ENCODING",
                  "Connection", "connection", "Upgrade", "upgrade", "User-Agent", "X-A",
-                 "Content-Lengths", "Connectio"]
+                 "Content-Lengths", "Connectio", "Expect", "expect", "Accept"]
   const values = ["5", "0", "5x", "", "chunked", "Chunked", "gzip", "close", "Close",
                   "keep-alive", "Keep-Alive", "upgrade", "websocket", "x",
-                  "close, TE", "TE ,\tclose", "keep-alive, close", "x, Keep-Alive", "closed", " , "]
+                  "close, TE", "TE ,\tclose", "keep-alive, close", "x, Keep-Alive", "closed",
+                  "100-continue", "100-Continue", "100-continue, x", " , ", "x,100-continue"]
   var bad = 0
   var kinds = [0, 0, 0, 0]
   var it = 0
@@ -290,18 +291,23 @@ block:
       kinds[ord(want.kind)] = kinds[ord(want.kind)] + 1
       var close = false
       var keep = false
+      var e = exNone
       for h in req.headers:
         if cmpIgnoreCase(h.name, "connection") == 0:
           for m in members(h.value):
             if m == "close": close = true
             elif m == "keep-alive": keep = true
+        elif cmpIgnoreCase(h.name, "expect") == 0:
+          for m in members(h.value):
+            if m != "100-continue": e = exOther
+            elif e == exNone: e = exContinue
       let p = if close: cpClose elif keep: cpKeepAlive else: cpDefault
       if facts.persistence != p: bad = bad + 1
+      if facts.expect != e: bad = bad + 1
       # An HTTP/1.0 request's Upgrade is ignored (RFC 9110 §7.8).
       if facts.upgrade != (hasHeader(req, "Upgrade") and req.version != Http10): bad = bad + 1
-      if facts.expect != hasHeader(req, "Expect"): bad = bad + 1
     it = it + 1
-  check bad == 0, "facts match bodyFraming and the Connection and Upgrade fields over " & $iterations & " heads"
+  check bad == 0, "facts match bodyFraming and the Connection, Upgrade and Expect fields over " & $iterations & " heads"
   check kinds[0] > 0 and kinds[1] > 0 and kinds[2] > 0 and kinds[3] > 0, "every framing kind was generated"
   echo "  (none=", $kinds[0], " length=", $kinds[1], " chunked=", $kinds[2], " error=", $kinds[3], ")"
 

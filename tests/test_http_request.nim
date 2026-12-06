@@ -479,11 +479,21 @@ block:
     "a field as long as Connection is not Connection"
   f = facts("upgrade: websocket" & CRLF, st)
   check st == psOk and f.upgrade, "an Upgrade field, any case"
-  check not f.expect, "no Expect field"
-  f = facts("eXpect: 100-continue" & CRLF, st)
-  check st == psOk and f.expect, "an Expect field, any case"
+  check f.expect == exNone, "no Expect field"
+  f = facts("eXpect: 100-Continue" & CRLF, st)
+  check st == psOk and f.expect == exContinue, "Expect: 100-continue, any case"
   f = facts("Accept: text/plain" & CRLF, st)
-  check st == psOk and not f.expect, "a field as long as Expect is not Expect"
+  check st == psOk and f.expect == exNone, "a field as long as Expect is not Expect"
+  f = facts("Expect: something-else" & CRLF, st)
+  check st == psOk and f.expect == exOther, "an expectation that is not 100-continue"
+  f = facts("Expect: 100-continue, something-else" & CRLF, st)
+  check st == psOk and f.expect == exOther, "one beside 100-continue in the same field"
+  f = facts("Expect: 100-continue" & CRLF & "Expect: something-else" & CRLF, st)
+  check st == psOk and f.expect == exOther, "one in a second Expect field"
+  f = facts("Expect: something-else" & CRLF & "Expect: 100-continue" & CRLF, st)
+  check st == psOk and f.expect == exOther, "one in the first of two"
+  f = facts("Expect: 100-continue , 100-continue" & CRLF, st)
+  check st == psOk and f.expect == exContinue, "100-continue twice is 100-continue"
   var r0 = default(Request)
   st = parseRequestHead("GET / HTTP/1.0\r\nupgrade: websocket\r\n\r\n", r0, f)
   check st == psOk and not f.upgrade, "an Upgrade field in an HTTP/1.0 request is ignored"

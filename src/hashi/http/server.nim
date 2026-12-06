@@ -1140,10 +1140,9 @@ proc handleConn(fd: cint; extraIdx: int) {.passive.} =
         let refusal = if routerView()[].before.len > 0 or asyncBeforeMiddlewareCount() > 0: gate(c.req)
                       else: none[Response]()
         if refusal.isNone:
-          let expect = if c.facts.expect: header(c.req, "Expect") else: ""
-          if expect.len == 0 or c.req.version == Http10:
+          if c.facts.expect == exNone or c.req.version == Http10:
             bo = bodyNow(c, need)    # an HTTP/1.0 expectation is ignored (RFC 9110 10.1.1)
-          elif toLowerAscii(expect) != "100-continue":
+          elif c.facts.expect == exOther:
             bo = boUnmet
           else:
             bo = bodyNow(c, need)
