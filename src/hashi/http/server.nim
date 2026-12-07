@@ -837,10 +837,7 @@ proc upgradeToWs(c: Conn; req: Request; ip: string; extraIdx: int) {.passive.} =
   if extraIdx >= 0:
     let extras = view(gExtra)
     if extraIdx < extras[].len:
-      # Through a local: a passive proc value called straight off a seq
-      # element's field miscompiles (see doc/upstream.md).
-      let h = extras[][extraIdx].handler
-      h(ws)
+      extras[][extraIdx].handler(ws)
   elif hasWsHandler():
     let h = wsHandler()
     h(ws)

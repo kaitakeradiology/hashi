@@ -10,7 +10,10 @@ notes.
 
 ### Changed
 
-- CI is pinned to Nimony `477cf608`, was `20fbc9e5`.
+- CI is pinned to Nimony `477cf608`, was `20fbc9e5`. Build hashi with
+  Nimony `477cf608` or later: the server now calls a `.passive` proc value
+  straight off an object's field, which an older Nimony miscompiles
+  (nim-lang/nimony#3385).
 
 ## [0.3.0] - 2026-12-07
 
