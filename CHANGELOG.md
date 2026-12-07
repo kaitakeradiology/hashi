@@ -8,6 +8,8 @@ notes.
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-07
+
 ### Added
 
 - `scanMultipart` and `scanMultipartForm` find the parts of a
@@ -27,7 +29,6 @@ notes.
   resolved, such as the signed-in user; the middleware and handler that
   follow read it from the request. A thread variable cannot carry this
   once a request may resume on another worker.
-
 - `ServerConfig.headTimeoutMs`, 30 s by default: the time a request's
   header section may take to arrive, counted from its first byte.
   `idleTimeoutMs` measures silence, so a client that sent a few bytes of a
@@ -46,7 +47,6 @@ notes.
   that does not has its connection closed without a response.
   `bodyTimeoutsTotal` counts them; `bodyTimeoutMs` 0 turns the deadline
   off, and `bodyMinRate` 0 makes it a fixed time.
-
 - `bodyLimit(pattern, bytes)`: a request-body limit for the paths a route
   pattern matches, in place of `maxBodySize`. One server-wide limit had to
   be as large as the largest upload, so every path accepted a body of that
@@ -67,6 +67,29 @@ notes.
 
 ### Changed
 
+- **Breaking:** a request header whose name holds an underscore is
+  dropped; the request is served without it. The name is valid, but
+  software that maps a header to a variable (CGI does) cannot tell
+  `X_Forwarded_For` from `X-Forwarded-For`, so the one could stand in for
+  a header that a proxy in front has removed or set. nginx drops such
+  headers by default for the same reason. `ServerConfig.underscoreHeaders`
+  keeps them.
+- **Breaking:** the before-middleware, synchronous and passive, runs
+  before the request body is read, and `req.body` is empty in it. The body
+  used to be read first, up to `maxBodySize`, so a client the middleware
+  was about to refuse could make the server buffer a whole body. A
+  middleware that read the body must move that check into its handlers.
+  A middleware that leaves a value in a thread variable for the handler
+  must pass it as a request attribute instead (`setAttr` in a passive
+  before-middleware, `attr` in the handler): the server may now wait for
+  the body between the two, other requests' middleware runs on that
+  worker meanwhile, and the handler then reads their value. That was safe
+  for a synchronous middleware while nothing suspended in between.
+  A refused request whose body has already arrived whole is answered and
+  the connection carries on; otherwise the response is sent with
+  `Connection: close` and the connection lingers. A stream or SSE
+  predicate is asked at the same point and sees an empty body; a refused
+  stream request closes the connection as before.
 - A request's header section is read in one pass for each field line, and
   its character tests no longer branch on the byte read, which pays for
   the checks this release adds to the parser.
@@ -102,29 +125,6 @@ notes.
   thread, not once for every response. The `Date` is taken as of the
   request's start, so the response of a handler that ran for seconds
   carries a `Date` early by that long.
-- **Breaking:** a request header whose name holds an underscore is
-  dropped; the request is served without it. The name is valid, but
-  software that maps a header to a variable (CGI does) cannot tell
-  `X_Forwarded_For` from `X-Forwarded-For`, so the one could stand in for
-  a header that a proxy in front has removed or set. nginx drops such
-  headers by default for the same reason. `ServerConfig.underscoreHeaders`
-  keeps them.
-- **Breaking:** the before-middleware, synchronous and passive, runs
-  before the request body is read, and `req.body` is empty in it. The body
-  used to be read first, up to `maxBodySize`, so a client the middleware
-  was about to refuse could make the server buffer a whole body. A
-  middleware that read the body must move that check into its handlers.
-  A middleware that leaves a value in a thread variable for the handler
-  must pass it as a request attribute instead (`setAttr` in a passive
-  before-middleware, `attr` in the handler): the server may now wait for
-  the body between the two, other requests' middleware runs on that
-  worker meanwhile, and the handler then reads their value. That was safe
-  for a synchronous middleware while nothing suspended in between.
-  A refused request whose body has already arrived whole is answered and
-  the connection carries on; otherwise the response is sent with
-  `Connection: close` and the connection lingers. A stream or SSE
-  predicate is asked at the same point and sees an empty body; a refused
-  stream request closes the connection as before.
 - The connection limit no longer depends on fd numbers, and reaching it no
   longer shuts new clients out. The deadline table had 8192 slots indexed
   by fd, so a connection whose fd was 8192 or above was closed as soon as
@@ -668,7 +668,9 @@ compiler, with no dependencies beyond the Nimony standard library.
 - Conformance: the Autobahn WebSocket suite passes with no failures; a
   raw-socket WebSocket harness and seven parser fuzzers gate CI.
 
-[Unreleased]: https://github.com/kaitakeradiology/hashi/compare/v0.2.2...HEAD
+[Unreleased]: https://github.com/kaitakeradiology/hashi/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/kaitakeradiology/hashi/compare/v0.2.3...v0.3.0
+[0.2.3]: https://github.com/kaitakeradiology/hashi/compare/v0.2.2...v0.2.3
 [0.2.2]: https://github.com/kaitakeradiology/hashi/compare/v0.2.1...v0.2.2
 [0.2.1]: https://github.com/kaitakeradiology/hashi/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/kaitakeradiology/hashi/compare/v0.1.10...v0.2.0
