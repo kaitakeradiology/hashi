@@ -8,6 +8,10 @@ notes.
 
 ## [Unreleased]
 
+### Changed
+
+- CI is pinned to Nimony `477cf608`, was `20fbc9e5`.
+
 ## [0.3.0] - 2026-12-07
 
 ### Added
