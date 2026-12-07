@@ -113,8 +113,6 @@ for them.
 - [`doc/restricted-globals.md`](doc/restricted-globals.md): porting an
   application's globals to Nimony's restricted globals, and what hashi 0.1.7
   changed.
-- [`doc/upstream.md`](doc/upstream.md): Nimony issues found on the way,
-  each worked around in the tree.
 
 ## License
 
