@@ -9,6 +9,19 @@ compiler), with HTTP/3, QUIC and WebTransport planned. Handlers are
 `.passive` procs resumed on `std/ioring`'s worker pool. See `README.md`
 for the overview and `doc/api.md` for how the modules fit together.
 
+## Security standard
+
+hashi is the transport layer, so its security work is bounded, unambiguous parsing:
+- limits on request size, header count and size, chunked-encoding edge cases and
+  WebSocket frame size;
+- idle timeouts;
+- no request-smuggling ambiguity;
+- loopback as the default bind address.
+
+Parser changes keep the fuzzers green (`tests/run --fuzz`, with bounded runs). hashi
+supplies the limits; applications choose the values. Report vulnerabilities privately,
+not in a public issue.
+
 ## Build and test
 
 ```bash
