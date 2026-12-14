@@ -10,6 +10,12 @@ notes.
 
 ### Changed
 
+- On the io_uring backend a WebSocket data frame now waits for the socket to
+  be writable before it is written, as the epoll backend already did. TCP
+  accepts a write while any room is left, so a 32 KB frame overshot the send
+  buffer and each control reply that jumped the outbound queue waited behind
+  that much more data.
+
 - CI is pinned to Nimony `477cf608`, was `20fbc9e5`. Build hashi with
   Nimony `477cf608` or later: the server now calls a `.passive` proc value
   straight off an object's field, which an older Nimony miscompiles

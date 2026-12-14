@@ -27,6 +27,7 @@ when defined(windows):
 else:
   from std/posix/posix import pcall, EAGAIN, EINTR
 import hashi/loop
+from std/ioring/platform import hasIouring
 import hashi/buffer
 import hashi/http/request
 import hashi/http/config
@@ -220,6 +221,19 @@ proc fillSendBuf(ws: WsConn; op: Opcode; data: openArray[byte]): int =
     copyMem(addr ws.sbuf[hdr.len], addr data[0], data.len)
   result = total
 
+proc awaitWritable(ws: WsConn) {.passive.} =
+  ## On the io_uring backend, wait until the socket is writable before a data
+  ## frame is written. TCP reports writable once about a third of the send
+  ## buffer is free but accepts a write while any room is left; the epoll and
+  ## kqueue backends poll before writing, io_uring writes at once and a
+  ## 32 KB frame overshoots the buffer, so every control reply that jumps the
+  ## outbound queue waits behind that much more data. A failed poll falls
+  ## through: the write reports the error.
+  when hasIouring:
+    when defined(hashiTls):
+      if ws.link != nil: return
+    discard waitWritable(ws.fd)
+
 proc writeSendBuf(ws: WsConn; total: int): bool {.passive.} =
   ## Write the first `total` bytes of the send buffer in one pass, handling
   ## short writes, holding the write guard throughout; refused (false,
@@ -232,6 +246,7 @@ proc writeSendBuf(ws: WsConn; total: int): bool {.passive.} =
   var cont = result
   while off < total and cont:
     let t0 = getMonoTime()
+    awaitWritable(ws)
     var w = 0
     when defined(hashiTls):
       if ws.link != nil: w = secureWrite(ws, addr ws.sbuf[off], total - off)

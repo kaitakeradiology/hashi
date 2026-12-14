@@ -193,7 +193,7 @@ proc writeOnce(fd: cint; buf: pointer; len: int): int {.passive.} =
   discard submitWrite(fd, buf, len, never, c, addr result)
   suspend()
 
-proc waitWritable(fd: cint): int {.passive.} =
+proc waitWritable*(fd: cint): int {.passive.} =
   ## Suspend until `fd` is writable or the poll wakes for another reason (a
   ## half-close of the peer); returns the `toIoEvents` mask that fired, or a
   ## negative error.
