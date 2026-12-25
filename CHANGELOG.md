@@ -8,6 +8,11 @@ notes.
 
 ## [Unreleased]
 
+### Added
+
+- `beforeMiddlewareCount`, the number of registered synchronous
+  pre-dispatch middleware, beside `asyncBeforeMiddlewareCount`.
+
 ### Changed
 
 - On the io_uring backend a WebSocket data frame now waits for the socket to

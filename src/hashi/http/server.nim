@@ -187,6 +187,12 @@ proc asyncBeforeMiddlewareCount*(): int =
   ## Number of registered passive pre-dispatch middleware.
   result = view(gAsyncBefore)[].len
 
+proc beforeMiddlewareCount*(): int =
+  ## Number of registered synchronous pre-dispatch middleware. With
+  ## `asyncBeforeMiddlewareCount` it is the length of the whole pre-dispatch
+  ## chain. It says how many there are, not what any of them checks.
+  result = routerView()[].before.len
+
 type BootTask* = proc () {.passive.}
   ## A one-shot `.passive` task run on the reactor once the listener is up,
   ## for startup work that needs the reactor (see `setBootTask`).
