@@ -21,6 +21,8 @@ notes.
   buffer and each control reply that jumped the outbound queue waited behind
   that much more data.
 
+- `tests/awslc_build` pins aws-lc v5.18.0, was v5.15.0.
+
 - CI is pinned to Nimony `477cf608`, was `20fbc9e5`. Build hashi with
   Nimony `477cf608` or later: the server now calls a `.passive` proc value
   straight off an object's field, which an older Nimony miscompiles

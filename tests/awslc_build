@@ -14,8 +14,8 @@
 set -eu
 
 PREFIX="${1:?usage: tests/awslc_build /path/to/prefix}"
-AWSLC_REF="${AWSLC_REF:-v5.15.0}"
-AWSLC_COMMIT="${AWSLC_COMMIT:-4378134b6206a0a0fa62f31367d0729ca0780e4c}"
+AWSLC_REF="${AWSLC_REF:-v5.18.0}"
+AWSLC_COMMIT="${AWSLC_COMMIT:-aab3ef02096e74352532e22ed1664588d65aad90}"
 
 mkdir -p "$PREFIX"
 PREFIX=$(cd "$PREFIX" && pwd)
