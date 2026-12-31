@@ -23,10 +23,12 @@ notes.
 
 - `tests/awslc_build` pins aws-lc v5.18.0, was v5.15.0.
 
-- CI is pinned to Nimony `477cf608`, was `20fbc9e5`. Build hashi with
+- CI is pinned to Nimony `43ba9b0f`, was `477cf608`. Build hashi with
   Nimony `477cf608` or later: the server now calls a `.passive` proc value
   straight off an object's field, which an older Nimony miscompiles
-  (nim-lang/nimony#3385).
+  (nim-lang/nimony#3385). `43ba9b0f` is upstream master after nativenif moved
+  in-tree (nim-lang/nimony#3543), so the Forgejo workflow builds arkham,
+  nifasm and ghast out of the same checkout.
 
 ## [0.3.0] - 2026-12-07
 

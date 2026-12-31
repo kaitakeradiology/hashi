@@ -39,7 +39,8 @@ jobs:
             rm -rf "$TC"
             git clone --quiet https://github.com/nim-lang/nimony "$TC/nimony"
             git -C "$TC/nimony" checkout --quiet --detach "$REF"
-            # hastur clones the pinned ../nativenif itself (over https)
+            # nativenif (arkham, nifasm, ghast) is in-tree since upstream #3543, so build all
+            # compiles it out of this checkout; there is no ../nativenif sibling to clone.
             (cd "$TC/nimony" && PATH=/opt/nim/bin:$PATH nim c -r src/hastur/hastur --release build all)
           fi
           flock -u 9
